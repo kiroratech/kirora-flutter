@@ -81,6 +81,81 @@ class KiroraMock implements Kirora {
   /// Delivers an arriving push to [onNotificationReceived] listeners.
   void simulateNotificationReceived(NotificationData data) => _received.add(data);
 
+  /// Thrown by the next [showMessage] and inbox calls while set (a [KiroraApiError], say).
+  KiroraError? inAppError;
+
+  /// The inbox [onInboxChange] and [getInboxMessages] answer. Change it with [simulateInboxChange].
+  KiroraInboxState inbox = const KiroraInboxState();
+
+  final _inAppEvents = StreamController<KiroraInAppEvent>.broadcast();
+  final _inboxChanges = StreamController<KiroraInboxState>.broadcast();
+
+  /// Delivers what happened to a message to [onInAppEvent] listeners.
+  void simulateInAppEvent(KiroraInAppEvent event) => _inAppEvents.add(event);
+
+  /// Changes [inbox] and tells [onInboxChange] listeners.
+  void simulateInboxChange(KiroraInboxState state) => _inboxChanges.add(inbox = state);
+
+  /// Runs an app action, as a message would.
+  void simulateInAppAction(KiroraInAppAction action) => options.handleInAppAction?.call(action);
+
+  Future<void> _inApp(String method, [Object? arguments]) async {
+    _record(method, arguments);
+    final error = inAppError;
+    if (error != null) throw error;
+  }
+
+  @override
+  void pauseInApp() => _record('pauseInApp');
+
+  @override
+  void resumeInApp() => _record('resumeInApp');
+
+  @override
+  Future<void> showMessage(String campaignId) => _inApp('showMessage', {'campaignId': campaignId});
+
+  @override
+  Stream<KiroraInAppEvent> get onInAppEvent => _inAppEvents.stream;
+
+  @override
+  void openInbox() => _record('openInbox');
+
+  @override
+  void closeInbox() => _record('closeInbox');
+
+  @override
+  void setInboxTheme(KiroraInboxTheme? theme) => _record('setInboxTheme', {'theme': theme});
+
+  @override
+  Stream<KiroraInboxState> get onInboxChange => Stream.multi((listener) {
+        listener.add(inbox);
+        final heard = _inboxChanges.stream.listen(listener.add);
+        listener.onCancel = heard.cancel;
+      }, isBroadcast: true);
+
+  @override
+  Future<List<KiroraInboxMessage>> getInboxMessages() async {
+    _record('getInboxMessages');
+    return inbox.messages;
+  }
+
+  @override
+  Future<void> fetchNextInboxPage() => _inApp('fetchNextInboxPage');
+
+  @override
+  Future<void> markInboxMessageRead(String messageId, {bool read = true}) =>
+      _inApp('markInboxMessageRead', {'messageId': messageId, 'read': read});
+
+  @override
+  Future<void> markAllInboxMessagesRead() => _inApp('markAllInboxMessagesRead');
+
+  @override
+  Future<void> deleteInboxMessage(String messageId) => _inApp('deleteInboxMessage', {'messageId': messageId});
+
+  @override
+  void openInboxMessage(String messageId, {KiroraInboxButtonType? button}) =>
+      _record('openInboxMessage', {'messageId': messageId, 'button': button?.name});
+
   void _record(String method, [Object? arguments]) => calls.add(MethodCall(method, arguments));
 
   @override

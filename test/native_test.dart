@@ -72,6 +72,12 @@ void main() {
       'hasForegroundHandler': false,
       'hasDeepLinkHandler': false,
       'hasAuthenticationFailedHandler': false,
+      'inAppEnabled': true,
+      'inAppStartPaused': false,
+      'linkSchemes': <String>[],
+      'allowCustomHtml': false,
+      'hasInAppActionHandler': false,
+      'inboxTheme': null,
       'generation': isA<int>(),
       'sdkVersion': sdkVersion,
     });

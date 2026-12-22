@@ -1,5 +1,5 @@
 group = "io.kirora.flutter"
-version = "0.1.0"
+version = "0.2.0"
 
 buildscript {
     val kotlinVersion = "2.1.0"
@@ -64,7 +64,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 }
 
 dependencies {
-    val kiroraSdkVersion = (findProperty("kiroraAndroidSdkVersion") as String?) ?: "0.1.0"
+    val kiroraSdkVersion = (findProperty("kiroraAndroidSdkVersion") as String?) ?: "0.2.0"
     // The core SDK, and the Firebase side of push (FCM service, notification permission). Both are
     // `api` so a host's own FirebaseMessagingService can forward to KiroraPush. An app without push
     // sets `kiroraPush=false` in its gradle.properties: no Firebase, no notification permission.

@@ -22,6 +22,9 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     private weak var registrar: FlutterPluginRegistrar?
     /// This engine has shown the app's UI.
     private var hasUi = false
+    private var inAppEvents: KiroraListenerRegistration?
+    private var inboxChanges: KiroraListenerRegistration?
+    private var elements: ElementMarkers?
 
     /// The engine that set Kirora up last: only it may change the process-wide callbacks and tap
     /// listener. Used on the main thread only.
@@ -39,12 +42,16 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         let channel = FlutterMethodChannel(name: channelName, binaryMessenger: registrar.messenger())
         let instance = KiroraFlutterPlugin(channel: channel)
         instance.registrar = registrar
+        SdkViewFactory.register(with: registrar)
+        instance.elements = MainActor.assumeIsolated { ElementMarkers(registrar: registrar) }
         registrar.addMethodCallDelegate(instance, channel: channel)
         // Published, or the engine never calls detachFromEngine and its client outlives it.
         registrar.publish(instance)
     }
 
     public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+        MainActor.assumeIsolated { elements?.dispose() }
+        elements = nil
         guard configured else { return }
         configured = false
         endClient()
@@ -59,6 +66,10 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     /// Destroys the client and detaches the tap listener, so taps are held for the next client
     /// instead of sent to a Dart side that no longer listens.
     private func endClient() {
+        inAppEvents?.remove()
+        inboxChanges?.remove()
+        inAppEvents = nil
+        inboxChanges = nil
         kirora?.destroy()
         kirora = nil
         setTaps(on: false)
@@ -95,6 +106,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             result(FlutterError(code: "NOT_CONFIGURED", message: "Kirora was not set up", details: nil))
             return
         }
+        let messageId = args["messageId"] as? String ?? ""
         switch call.method {
         case "identify":
             let token = (args["token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -157,6 +169,41 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
                 "pushConsent": state.pushConsent,
                 "queuedEventCount": state.queuedEventCount,
             ] as [String: Any])
+        case "setInAppEvents":
+            setInAppEvents(kirora, events: args["events"] as? Bool == true, inbox: args["inbox"] as? Bool == true)
+            result(nil)
+        case "pauseInApp":
+            kirora.pauseInApp()
+            result(nil)
+        case "resumeInApp":
+            kirora.resumeInApp()
+            result(nil)
+        case "openInbox":
+            kirora.openInbox()
+            result(nil)
+        case "closeInbox":
+            kirora.closeInbox()
+            result(nil)
+        case "setInboxTheme":
+            kirora.setInboxTheme(Self.inboxTheme(args["theme"]))
+            result(nil)
+        case "getInboxMessages":
+            result(kirora.getInboxMessages().map(Self.wire))
+        case "openInboxMessage":
+            kirora.openInboxMessage(messageId, button: (args["button"] as? String).flatMap(KiroraInboxMessageButton.init(rawValue:)))
+            result(nil)
+        case "showMessage":
+            let campaignId = args["campaignId"] as? String ?? ""
+            surfacing(result) { try await kirora.showMessage(campaignId) }
+        case "fetchNextInboxPage":
+            surfacing(result) { try await kirora.fetchNextInboxPage() }
+        case "markInboxMessageRead":
+            let read = args["read"] as? Bool != false
+            surfacing(result) { try await kirora.markInboxMessageRead(messageId, read: read) }
+        case "markAllInboxMessagesRead":
+            surfacing(result) { try await kirora.markAllInboxMessagesRead() }
+        case "deleteInboxMessage":
+            surfacing(result) { try await kirora.deleteInboxMessage(messageId) }
         case "onNewPushToken":
             // The SDK reads the APNs token itself (installPushIntegration).
             result(nil)
@@ -174,6 +221,50 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         }
     }
 
+    /// A call whose failure the app hears.
+    private func surfacing(_ result: @escaping FlutterResult, _ body: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do {
+                try await body()
+                result(nil)
+            } catch {
+                result(Self.flutterError(error))
+            }
+        }
+    }
+
+    private func setInAppEvents(_ kirora: Kirora, events: Bool, inbox: Bool) {
+        let channel = self.channel
+        if !events {
+            inAppEvents?.remove()
+            inAppEvents = nil
+        } else if inAppEvents == nil {
+            inAppEvents = kirora.addInAppListener { event in
+                channel.invokeMethod("inAppEvent", arguments: [
+                    "type": event.kind.rawValue,
+                    "messageId": event.messageId,
+                    "dispatchId": event.dispatchId,
+                    "componentId": event.componentId.map { $0 as Any } ?? NSNull(),
+                    "reason": event.reason.map { $0 as Any } ?? NSNull(),
+                    "extras": event.extras,
+                ] as [String: Any])
+            }
+        }
+        if !inbox {
+            inboxChanges?.remove()
+            inboxChanges = nil
+        } else if inboxChanges == nil {
+            // Attaching tells Dart the inbox as it is now.
+            inboxChanges = kirora.addInboxListener { change in
+                channel.invokeMethod("inboxChanged", arguments: [
+                    "unreadCount": change.unreadCount,
+                    "messages": change.messages.map(KiroraFlutterPlugin.wire),
+                    "hasMore": change.hasMore,
+                ] as [String: Any])
+            }
+        }
+    }
+
     private func configure(_ args: [String: Any]) {
         // A second configure (hot restart) replaces the client, and Dart's listeners start over.
         endClient()
@@ -184,7 +275,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             previous.endClient()
         }
         Self.owner = self
-        KiroraWrapper.setSDK(name: "kirora-flutter", version: args["sdkVersion"] as? String ?? "0.1.0")
+        KiroraWrapper.setSDK(name: "kirora-flutter", version: args["sdkVersion"] as? String ?? "0.2.0")
 
         var fetchUserToken: (@Sendable () async throws -> String?)?
         if args["hasTokenProvider"] as? Bool == true {
@@ -217,6 +308,20 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             }
         }
 
+        // Only when the app has one: with a handler, the SDK counts the action as done.
+        var handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)?
+        if args["hasInAppActionHandler"] as? Bool == true {
+            let channel = self.channel
+            handleInAppAction = { action in
+                channel.invokeMethod("inAppAction", arguments: [
+                    "action": action.action,
+                    "value": action.value.map { $0 as Any } ?? NSNull(),
+                    "messageId": action.messageId,
+                    "dispatchId": action.dispatchId,
+                ] as [String: Any])
+            }
+        }
+
         let push = args["push"] as? Bool == true
             ? KiroraPushOptions(pushAppId: (args["pushAppId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
             : nil
@@ -229,7 +334,13 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             trackSessions: args["trackSessions"] as? Bool ?? true,
             trackAppLifecycle: args["trackAppLifecycle"] as? Bool == true,
             logLevel: LogLevel(rawValue: args["logLevel"] as? String ?? "") ?? .error,
-            apiUrl: args["apiUrl"] as? String ?? "https://api.kirora.io"
+            apiUrl: args["apiUrl"] as? String ?? "https://api.kirora.io",
+            inApp: KiroraInAppOptions(
+                enabled: args["inAppEnabled"] as? Bool != false, startPaused: args["inAppStartPaused"] as? Bool == true),
+            linkSchemes: args["linkSchemes"] as? [String] ?? [],
+            allowCustomHtml: args["allowCustomHtml"] as? Bool == true,
+            handleInAppAction: handleInAppAction,
+            inboxTheme: Self.inboxTheme(args["inboxTheme"])
         ))
 
         // Asked over the channel; the SDK waits 1.5 seconds at most, then acts as if unset.
@@ -243,6 +354,9 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             }
         } else {
             KiroraWrapper.setDeepLinkHandler(nil)
+        }
+        if let elements = elements {
+            KiroraWrapper.setElementScroller { [weak elements] id in await elements?.scroll(to: id) ?? false }
         }
         if args["hasForegroundHandler"] as? Bool == true {
             KiroraWrapper.setForegroundPresentationHandler { data in
@@ -323,6 +437,36 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         }
     }
 
+    private static func wire(_ message: KiroraInboxMessage) -> [String: Any] {
+        [
+            "messageId": message.messageId,
+            "dispatchId": message.dispatchId,
+            "title": message.title,
+            "body": message.body.map { $0 as Any } ?? NSNull(),
+            "iconUrl": message.iconUrl.map { $0 as Any } ?? NSNull(),
+            "imageUrl": message.imageUrl.map { $0 as Any } ?? NSNull(),
+            "actionUrl": message.actionUrl.map { $0 as Any } ?? NSNull(),
+            "buttons": (message.buttons ?? []).map { ["title": $0.title, "url": $0.url] },
+            "sentAt": Int64(message.sentAt.timeIntervalSince1970 * 1000),
+            "read": message.read,
+            "deletable": message.deletable,
+        ]
+    }
+
+    /// Dart's `KiroraInboxTheme`. The SDK checks the values and logs any it leaves out.
+    private static func inboxTheme(_ value: Any?) -> KiroraInboxTheme? {
+        guard let theme = value as? [String: Any] else { return nil }
+        let colors = theme["colors"] as? [String: [String: String]] ?? [:]
+        return KiroraInboxTheme(
+            colors: colors.mapValues { KiroraInboxTheme.Color(light: $0["light"] ?? "", dark: $0["dark"] ?? "") },
+            fontFamily: theme["fontFamily"] as? String,
+            baseFontSize: theme["baseFontSize"] as? Int,
+            borderRadius: theme["borderRadius"] as? Int,
+            shadow: (theme["shadow"] as? String).flatMap(KiroraInboxTheme.Shadow.init(rawValue:)),
+            mode: (theme["mode"] as? String).flatMap(KiroraInboxTheme.Mode.init(rawValue:)) ?? .system
+        )
+    }
+
     /// Dart sends properties as a JSON string.
     private static func properties(_ value: Any?) -> [String: Any] {
         guard let json = value as? String, let data = json.data(using: .utf8),
@@ -359,7 +503,7 @@ private final class TokenRequestsBox: @unchecked Sendable {
 }
 
 /// Resumes a question to Dart exactly once, by its reply or its deadline. Used on the main thread only.
-private final class AnswerOnce: @unchecked Sendable {
+final class AnswerOnce: @unchecked Sendable {
     private var continuation: CheckedContinuation<Bool, Never>?
 
     init(_ continuation: CheckedContinuation<Bool, Never>) {

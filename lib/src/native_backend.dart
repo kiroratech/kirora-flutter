@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 
 import 'state.dart';
 import 'capture.dart';
+import 'elements.dart';
 import 'errors.dart';
+import 'in_app.dart';
 import 'options.dart';
 import 'version.dart';
 
@@ -40,6 +42,8 @@ class NativeBackend {
     final push = options.push;
     final foreground = push?.onForegroundNotification;
     final authFailed = options.onAuthenticationFailed;
+    final inAppAction = options.handleInAppAction;
+    ElementRegistry.instance; // Clears what a hot restart left in the plugin.
     // The native SDK calls back for the app's token, the foreground decision, taps and pushes.
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -86,6 +90,19 @@ class NativeBackend {
           } catch (e) {
             _logError('onAuthenticationFailed threw: ${e.runtimeType}');
           }
+        case 'inAppAction':
+          final action = inAppActionFromWire(call.arguments);
+          if (inAppAction == null || action == null) return null;
+          try {
+            inAppAction(action);
+          } catch (e) {
+            _logError('handleInAppAction threw: ${e.runtimeType}');
+          }
+        case 'inAppEvent':
+          final event = inAppEventFromWire(call.arguments);
+          if (event != null) _inAppEvents.add(event);
+        case 'inboxChanged':
+          _inbox.add(_lastInbox = inboxStateFromWire(call.arguments));
         case 'notificationClicked':
           _clicks.add(_strings(call.arguments));
         case 'notificationReceived':
@@ -112,6 +129,12 @@ class NativeBackend {
       'hasForegroundHandler': foreground != null,
       'hasDeepLinkHandler': handleDeepLink != null,
       'hasAuthenticationFailedHandler': authFailed != null,
+      'inAppEnabled': options.inApp.enabled,
+      'inAppStartPaused': options.inApp.startPaused,
+      'linkSchemes': options.linkSchemes.toList(),
+      'allowCustomHtml': options.allowCustomHtml,
+      'hasInAppActionHandler': inAppAction != null,
+      'inboxTheme': inboxThemeToWire(options.inboxTheme),
       'generation': _generation,
       'sdkVersion': sdkVersion,
     }).then((answer) {
@@ -193,6 +216,60 @@ class NativeBackend {
         'clicked': _clicks.hasListener,
         'received': _received.hasListener,
       });
+
+  late final StreamController<KiroraInAppEvent> _inAppEvents =
+      StreamController.broadcast(onListen: _syncInApp, onCancel: _syncInApp);
+  late final StreamController<KiroraInboxState> _inbox = StreamController.broadcast(
+    onListen: _syncInApp,
+    onCancel: () {
+      _lastInbox = null;
+      _syncInApp();
+    },
+  );
+
+  /// What the native SDK said last, for a listener that joins others: it only tells the first.
+  KiroraInboxState? _lastInbox;
+
+  void _syncInApp() => _fire('setInAppEvents', {
+        'events': _inAppEvents.hasListener,
+        'inbox': _inbox.hasListener,
+      });
+
+  Stream<KiroraInAppEvent> get onInAppEvent => _inAppEvents.stream;
+
+  Stream<KiroraInboxState> get onInboxChange => Stream.multi((listener) {
+        final last = _lastInbox;
+        if (last != null) listener.add(last);
+        final heard = _inbox.stream.listen(listener.add, onDone: listener.close);
+        listener.onCancel = heard.cancel;
+      }, isBroadcast: true);
+
+  void pauseInApp() => _fire('pauseInApp');
+
+  void resumeInApp() => _fire('resumeInApp');
+
+  Future<void> showMessage(String campaignId) => _surfacing('showMessage', {'campaignId': campaignId});
+
+  void openInbox() => _fire('openInbox');
+
+  void closeInbox() => _fire('closeInbox');
+
+  void setInboxTheme(KiroraInboxTheme? theme) => _fire('setInboxTheme', {'theme': inboxThemeToWire(theme)});
+
+  Future<List<KiroraInboxMessage>> getInboxMessages() =>
+      _quietly('getInboxMessages', null, const [], inboxMessagesFromWire);
+
+  Future<void> fetchNextInboxPage() => _surfacing('fetchNextInboxPage', null);
+
+  Future<void> markInboxMessageRead(String messageId, bool read) =>
+      _surfacing('markInboxMessageRead', {'messageId': messageId, 'read': read});
+
+  Future<void> markAllInboxMessagesRead() => _surfacing('markAllInboxMessagesRead', null);
+
+  Future<void> deleteInboxMessage(String messageId) => _surfacing('deleteInboxMessage', {'messageId': messageId});
+
+  void openInboxMessage(String messageId, KiroraInboxButtonType? button) =>
+      _fire('openInboxMessage', {'messageId': messageId, 'button': button?.name});
 
   static Map<Object?, Object?> _args(Object? arguments) => arguments is Map ? arguments : const {};
 
@@ -401,6 +478,8 @@ class NativeBackend {
     _channel.setMethodCallHandler(null);
     _clicks.close();
     _received.close();
+    _inAppEvents.close();
+    _inbox.close();
   }
 }
 
