@@ -60,12 +60,37 @@ private final class SdkPlatformView: NSObject, FlutterPlatformView {
     func view() -> UIView { container }
 }
 
+private final class WindowAwareView: UIView {
+    var onWindowChange: (@MainActor () -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?()
+    }
+}
+
 /// `KiroraPlacement` in Dart: the SDK's placement, and a channel that tells Dart how tall its
 /// message is. The placement has Flutter's width and its message's own height.
+///
+/// Flutter takes the view out of its window while another page covers it, or it's scrolled away. The
+/// SDK then takes the message down, and asks Kirora for one again once the view is back. Its height
+/// is kept meanwhile, so the page doesn't jump.
 private final class PlacementPlatformView: NSObject, FlutterPlatformView {
-    private let container = UIView()
+    /// How long a view that is back waits for its message before it closes: the SDK's own request
+    /// takes 3 seconds at most.
+    private static let returnLimit: TimeInterval = 4
+    /// How late the SDK may still say that the message left: it checks four times a second, then
+    /// animates it out.
+    private static let leavingLimit: TimeInterval = 1
+
+    private let container = WindowAwareView()
     private let channel: FlutterMethodChannel
     private var height: CGFloat = 0
+    /// The message left because the view was out of its window: `height` is still what it had.
+    private var isKeepingHeight = false
+    private var closing: DispatchWorkItem?
+    /// When the view last came back to a window, until its message has a height again.
+    private var returnedAt: Date?
 
     @MainActor
     init(placementId: String, viewId: Int64, messenger: FlutterBinaryMessenger) {
@@ -82,16 +107,49 @@ private final class PlacementPlatformView: NSObject, FlutterPlatformView {
         ])
         channel.setMethodCallHandler { [weak self] call, result in
             guard call.method == "ready" else { return result(FlutterMethodNotImplemented) }
-            self?.tellHeight()
+            self?.reportHeight()
             result(nil)
         }
-        placement.onHeightChange = { [weak self] height in
-            self?.height = height
-            self?.tellHeight()
-        }
+        placement.onHeightChange = { [weak self] height in self?.heightChanged(to: height) }
+        container.onWindowChange = { [weak self] in self?.windowChanged() }
     }
 
-    private func tellHeight() {
+    @MainActor
+    private func heightChanged(to newHeight: CGFloat) {
+        if newHeight == 0, height > 0 {
+            let justReturned = returnedAt.map { Date().timeIntervalSince($0) < Self.leavingLimit } ?? false
+            if container.window == nil || justReturned {
+                isKeepingHeight = true
+                closeUnlessMessageReturns()
+                return
+            }
+        }
+        isKeepingHeight = false
+        returnedAt = nil
+        closing?.cancel()
+        height = newHeight
+        reportHeight()
+    }
+
+    @MainActor
+    private func windowChanged() {
+        returnedAt = container.window == nil ? nil : Date()
+        closeUnlessMessageReturns()
+    }
+
+    @MainActor
+    private func closeUnlessMessageReturns() {
+        closing?.cancel()
+        guard isKeepingHeight, container.window != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            // The SDK doesn't say 0 again when no message comes back.
+            MainActor.assumeIsolated { self?.heightChanged(to: 0) }
+        }
+        closing = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.returnLimit, execute: work)
+    }
+
+    private func reportHeight() {
         channel.invokeMethod("height", arguments: Double(height))
     }
 

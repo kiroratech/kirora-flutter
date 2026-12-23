@@ -37,11 +37,17 @@ internal class PlacementFactory(private val messenger: BinaryMessenger) : Platfo
         val container = PlacementContainer(context) { height -> channel.invokeMethod("height", (height / density).toDouble()) }
         container.placement.placementId = (args as? Map<*, *>)?.get("placementId") as? String
         channel.setMethodCallHandler { call, result ->
-            if (call.method == "ready") {
-                container.tellHeight()
-                result.success(null)
-            } else {
-                result.notImplemented()
+            when (call.method) {
+                "ready" -> {
+                    container.reportHeight()
+                    result.success(null)
+                }
+                "drawn" -> {
+                    // Invisible, not gone: it keeps its height, so the page doesn't jump.
+                    container.placement.visibility = if (call.arguments == false) View.INVISIBLE else View.VISIBLE
+                    result.success(null)
+                }
+                else -> result.notImplemented()
             }
         }
         return object : PlatformView {
@@ -55,9 +61,9 @@ internal class PlacementFactory(private val messenger: BinaryMessenger) : Platfo
  * Takes the size Flutter gives, and lets the message be as tall as it wants inside. Measured at
  * Flutter's height, a message not yet given any would count as one pixel tall, and as seen.
  */
-internal class PlacementContainer(context: Context, private val onHeight: (Int) -> Unit) : FrameLayout(context) {
+internal class PlacementContainer(context: Context, private val onHeightChange: (Int) -> Unit) : FrameLayout(context) {
     val placement = KiroraPlacementView(context)
-    private var told = 0
+    private var reportedHeight = 0
 
     init {
         addView(placement)
@@ -77,11 +83,11 @@ internal class PlacementContainer(context: Context, private val onHeight: (Int) 
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         placement.layout(0, 0, placement.measuredWidth, placement.measuredHeight)
-        if (placement.measuredHeight != told) tellHeight()
+        if (placement.measuredHeight != reportedHeight) reportHeight()
     }
 
-    fun tellHeight() {
-        told = placement.measuredHeight
-        onHeight(told)
+    fun reportHeight() {
+        reportedHeight = placement.measuredHeight
+        onHeightChange(reportedHeight)
     }
 }

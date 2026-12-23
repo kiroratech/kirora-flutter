@@ -8,6 +8,8 @@ on:
     paths-ignore: ['**.md', 'LICENSE']
   pull_request:
     paths-ignore: ['**.md', 'LICENSE']
+  # The publish workflow runs these checks first.
+  workflow_call:
   workflow_dispatch:
     inputs:
       native_sdk_ref:

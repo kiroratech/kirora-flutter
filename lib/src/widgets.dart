@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -26,8 +27,35 @@ class KiroraPlacement extends StatefulWidget {
 class _KiroraPlacementState extends State<KiroraPlacement> {
   MethodChannel? _channel;
   double _height = 0;
+  bool _isDrawn = true;
 
-  void _created(int viewId) {
+  @override
+  void initState() {
+    super.initState();
+    if (defaultTargetPlatform == TargetPlatform.android) _checkDrawnAfterNextFrame();
+  }
+
+  /// On Android the native view stays where it was when Flutter stops drawing it: under another
+  /// page, in a hidden tab or scrolled away. Told so, it hides, and its message doesn't count as
+  /// seen. Under a dialog it is still drawn, and stays. (iOS takes the view out of the window.)
+  /// Checked after each frame that is drawn anyway: never asks for one.
+  void _checkDrawnAfterNextFrame() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // A page fully covered by another has its tickers off.
+      final isDrawn =
+          TickerMode.getValuesNotifier(context).value.enabled && drawnRect(context, minHeight: 1) != null;
+      if (_channel != null && isDrawn != _isDrawn) {
+        _isDrawn = isDrawn;
+        _tellDrawn();
+      }
+      _checkDrawnAfterNextFrame();
+    });
+  }
+
+  void _tellDrawn() => _channel?.invokeMethod<void>('drawn', _isDrawn).catchError((Object _) {});
+
+  void _onViewCreated(int viewId) {
     _channel?.setMethodCallHandler(null);
     final channel = _channel = MethodChannel('io.kirora.flutter/placement_$viewId');
     channel.setMethodCallHandler((call) async {
@@ -37,13 +65,14 @@ class _KiroraPlacementState extends State<KiroraPlacement> {
     });
     // The message may have been drawn before this was listening.
     channel.invokeMethod<void>('ready').catchError((Object _) {});
+    if (!_isDrawn) _tellDrawn();
   }
 
   @override
-  void didUpdateWidget(KiroraPlacement old) {
-    super.didUpdateWidget(old);
+  void didUpdateWidget(KiroraPlacement oldWidget) {
+    super.didUpdateWidget(oldWidget);
     // Another placement is another native view (the key below): it starts empty.
-    if (old.placementId != widget.placementId) _height = 0;
+    if (oldWidget.placementId != widget.placementId) _height = 0;
   }
 
   @override
@@ -61,22 +90,26 @@ class _KiroraPlacementState extends State<KiroraPlacement> {
       }());
       return const SizedBox.shrink();
     }
-    if (!_native) return const SizedBox.shrink();
+    if (!_isNativePlatform) return const SizedBox.shrink();
     // Android creates no native view for an empty size, and a message can't arrive without one: the
     // view is never under 1 pixel high, though it takes no space in the layout.
-    final drawn = math.max(1.0, _height);
+    final viewHeight = math.max(1.0, _height);
+    // iOS puts the view in the window only once Flutter draws it, and a list doesn't draw a first
+    // item with no height. Less than Flutter counts as an overflow, but not nothing.
+    final height =
+        defaultTargetPlatform == TargetPlatform.iOS ? math.max(precisionErrorTolerance / 2, _height) : _height;
     return SizedBox(
-      height: _height,
+      height: height,
       width: double.infinity,
       child: OverflowBox(
         alignment: Alignment.topCenter,
-        minHeight: drawn,
-        maxHeight: drawn,
+        minHeight: viewHeight,
+        maxHeight: viewHeight,
         child: _NativeView(
           key: ValueKey(widget.placementId),
           type: 'io.kirora.flutter/placement',
           params: {'placementId': widget.placementId},
-          onCreated: _created,
+          onCreated: _onViewCreated,
           // A row in the message may scroll sideways. Up and down stays with the app's own list.
           gestures: {Factory(HorizontalDragGestureRecognizer.new)},
         ),
@@ -91,7 +124,7 @@ class KiroraInboxButton extends StatelessWidget {
   const KiroraInboxButton({super.key});
 
   @override
-  Widget build(BuildContext context) => _native
+  Widget build(BuildContext context) => _isNativePlatform
       ? const SizedBox.square(dimension: 48, child: _NativeView(type: 'io.kirora.flutter/inbox_button'))
       : const SizedBox.shrink();
 }
@@ -103,7 +136,7 @@ class KiroraInbox extends StatelessWidget {
   const KiroraInbox({super.key});
 
   @override
-  Widget build(BuildContext context) => _native
+  Widget build(BuildContext context) => _isNativePlatform
       ? _NativeView(
           type: 'io.kirora.flutter/inbox',
           // The list scrolls and refreshes by itself.
@@ -132,14 +165,14 @@ class _KiroraElementState extends State<KiroraElement> {
   @override
   void initState() {
     super.initState();
-    if (_native) _key = ElementRegistry.instance.add(context, widget.elementId);
+    if (_isNativePlatform) _key = ElementRegistry.instance.add(context, widget.elementId);
   }
 
   @override
-  void didUpdateWidget(KiroraElement old) {
-    super.didUpdateWidget(old);
+  void didUpdateWidget(KiroraElement oldWidget) {
+    super.didUpdateWidget(oldWidget);
     final key = _key;
-    if (key != null && old.elementId != widget.elementId) ElementRegistry.instance.rename(key, widget.elementId);
+    if (key != null && oldWidget.elementId != widget.elementId) ElementRegistry.instance.updateId(key, widget.elementId);
   }
 
   @override
@@ -153,7 +186,7 @@ class _KiroraElementState extends State<KiroraElement> {
   Widget build(BuildContext context) => widget.child;
 }
 
-bool get _native =>
+bool get _isNativePlatform =>
     !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
 class _NativeView extends StatelessWidget {

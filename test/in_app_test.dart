@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kirora_flutter/src/elements.dart';
@@ -40,6 +43,26 @@ void main() {
     await messenger.handlePlatformMessage(channel.name, codec.encodeMethodCall(MethodCall(method, arguments)),
         (reply) => out = reply == null ? null : codec.decodeEnvelope(reply));
     return out;
+  }
+
+  /// The native views Flutter asks for: their IDs, and what placements say about being drawn.
+  ({List<Object?> created, List<Object?> drawn}) mockNativeViews() {
+    final created = <Object?>[];
+    final drawn = <Object?>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (c) async {
+      if (c.method != 'create') return null;
+      final id = (c.arguments as Map)['id'];
+      created.add(id);
+      final placement = MethodChannel('io.kirora.flutter/placement_$id');
+      messenger.setMockMethodCallHandler(placement, (c) async {
+        if (c.method == 'drawn') drawn.add(c.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(placement, null));
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform_views, null));
+    return (created: created, drawn: drawn);
   }
 
   Map<Object?, Object?> inbox(int unread) => {
@@ -86,10 +109,11 @@ void main() {
     k.onInAppEvent.listen(events.add);
     await k.flush();
     expect(calls.where((c) => c.method == 'setInAppEvents').single.arguments, {'events': true, 'inbox': false});
-    await native(sdk, 'inAppAction', {'action': 'open_chat', 'value': 'x', 'messageId': 'm', 'dispatchId': 'd'});
+    await native(sdk, 'inAppAction', {'action': 'open_chat', 'value': 'Pro + 10% & more', 'messageId': 'm', 'dispatchId': 'd'});
     await native(sdk, 'inAppEvent', {'type': 'clicked', 'messageId': 'm', 'dispatchId': 'd', 'componentId': 'b', 'extras': {'a': 'b'}});
     await native(sdk, 'inAppEvent', {'type': 'teleported', 'messageId': 'm', 'dispatchId': 'd'});
     expect(actions.single.action, 'open_chat');
+    expect(actions.single.value, 'Pro + 10% & more');
     expect(events.single.type, KiroraInAppEventType.clicked);
     expect(events.single.extras, {'a': 'b'});
   });
@@ -109,6 +133,72 @@ void main() {
     await k.flush();
     expect(calls.where((c) => c.method == 'setInAppEvents').last.arguments, {'events': false, 'inbox': false});
   });
+
+  test('after destroy() a new inbox listener does not hear the last inbox', () async {
+    final k = Kirora(const KiroraOptions(clientKey: 'k', logLevel: LogLevel.none), channel: sdk);
+    k.onInboxChange.listen((_) {});
+    await k.flush();
+    await native(sdk, 'inboxChanged', inbox(3));
+    k.destroy();
+    expect(await k.onInboxChange.toList(), isEmpty);
+  });
+
+  test('an inbox update that arrives with no listener is not kept for the next one', () async {
+    final k = Kirora(const KiroraOptions(clientKey: 'k', logLevel: LogLevel.none), channel: sdk);
+    final first = k.onInboxChange.listen((_) {});
+    await k.flush();
+    await first.cancel();
+    await native(sdk, 'inboxChanged', inbox(3));
+    final heard = <int>[];
+    final second = k.onInboxChange.listen((s) => heard.add(s.unreadCount));
+    await pumpEventQueue();
+    expect(heard, isEmpty);
+    await native(sdk, 'inboxChanged', inbox(1));
+    await pumpEventQueue();
+    expect(heard, [1]);
+    await second.cancel();
+  });
+
+  test('an update from the client this one replaced is not heard', () async {
+    final setup = Completer<Object?>();
+    messenger.setMockMethodCallHandler(sdk, (c) => c.method == 'configure' ? setup.future : Future.value());
+    final k = Kirora(const KiroraOptions(clientKey: 'k', logLevel: LogLevel.none), channel: sdk);
+    final heard = <int>[];
+    final listener = k.onInboxChange.listen((s) => heard.add(s.unreadCount));
+    await native(sdk, 'inboxChanged', inbox(3));
+    setup.complete(null);
+    await k.flush();
+    await native(sdk, 'inboxChanged', inbox(1));
+    await pumpEventQueue();
+    expect(heard, [1]);
+    await listener.cancel();
+  });
+
+  for (final level in [LogLevel.debug, LogLevel.error]) {
+    test('what is left out is said in the ${level.name} log, without what it held', () async {
+      final logs = <String>[];
+      await runZoned(() async {
+        final kirora = Kirora(KiroraOptions(clientKey: 'k', logLevel: level, handleInAppAction: (_) {}));
+        final states = <KiroraInboxState>[];
+        kirora.onInAppEvent.listen((_) {});
+        kirora.onInboxChange.listen(states.add);
+        await kirora.flush();
+        await native(sdk, 'inAppAction', {'value': 'secret'});
+        await native(sdk, 'inAppEvent', {'type': 'secret'});
+        await native(sdk, 'inboxChanged', {
+          'unreadCount': 'secret',
+          'messages': [
+            {'title': 'secret'},
+            {'messageId': 'm1', 'sentAt': 'secret'},
+          ],
+        });
+        await pumpEventQueue();
+        expect(states.single.messages.single.messageId, 'm1');
+      }, zoneSpecification: ZoneSpecification(print: (_, _, _, line) => logs.add(line)));
+      expect(logs, hasLength(level == LogLevel.debug ? 3 : 0));
+      expect(logs.join(), isNot(contains('secret')));
+    });
+  }
 
   test('inbox calls pass their errors on', () async {
     answer = (c) => switch (c.method) {
@@ -180,6 +270,69 @@ void main() {
     expect(marks.last.method, 'remove');
   }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
+  testWidgets('a tour scrolls without animation when the user has turned animations off', (tester) async {
+    final scroll = ScrollController();
+    await tester.pumpWidget(MediaQuery(
+      data: const MediaQueryData(disableAnimations: true),
+      child: MaterialApp(
+        home: SingleChildScrollView(
+          controller: scroll,
+          child: const Column(children: [
+            SizedBox(height: 3000),
+            KiroraElement(elementId: 'export', child: SizedBox(width: 80, height: 40)),
+          ]),
+        ),
+      ),
+    ));
+    final scrolled = native(elements, 'scrollToElement', 'export');
+    await tester.pump();
+    expect(scroll.offset, scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(await scrolled, true);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('an element in a nested navigator hides under a page on the root one', (tester) async {
+    final root = GlobalKey<NavigatorState>();
+    var builds = 0;
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: root,
+      home: Navigator(
+        onGenerateRoute: (_) => MaterialPageRoute<void>(
+          builder: (_) {
+            builds++;
+            return const Center(child: KiroraElement(elementId: 'export', child: SizedBox(width: 80, height: 40)));
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final buildsBefore = builds;
+    expect(lastMark()['visible'], true);
+    root.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+    await tester.pumpAndSettle();
+    expect(lastMark()['visible'], false);
+    root.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(lastMark()['visible'], true);
+    expect(builds, buildsBefore, reason: 'the page is not rebuilt for the element');
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  for (final sliver in [false, true]) {
+    testWidgets('on iOS an empty placement first in a ${sliver ? 'sliver' : 'list'} is still drawn', (tester) async {
+      mockNativeViews();
+      const placement = KiroraPlacement(placementId: 'home');
+      await tester.pumpWidget(MaterialApp(
+        home: sliver
+            ? const CustomScrollView(slivers: [SliverToBoxAdapter(child: placement)])
+            : ListView(children: const [placement, SizedBox(height: 100)]),
+      ));
+      await tester.pumpAndSettle();
+      // iOS puts the native view in the window only once Flutter draws it.
+      expect(tester.layers.whereType<PlatformViewLayer>(), hasLength(1));
+      expect(tester.getSize(find.byType(KiroraPlacement)).height, lessThan(0.1));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   testWidgets('an element in a hidden tab is hidden', (tester) async {
     Widget tabs(int index) => Directionality(
           textDirection: TextDirection.ltr,
@@ -195,22 +348,76 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('a placement takes the height its message has', (tester) async {
-    final created = <MethodCall>[];
-    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (c) async {
-      created.add(c);
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform_views, null));
+    final created = mockNativeViews().created;
     await tester.pumpWidget(const MaterialApp(
       home: Column(children: [KiroraPlacement(placementId: 'home_top'), Text('below', textDirection: TextDirection.ltr)]),
     ));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(find.text('below')).dy, 0);
-    final id = (created.firstWhere((c) => c.method == 'create').arguments as Map)['id'];
-    await native(MethodChannel('io.kirora.flutter/placement_$id'), 'height', 120.0);
+    expect(tester.getTopLeft(find.text('below')).dy, lessThan(0.1));
+    await native(MethodChannel('io.kirora.flutter/placement_${created.single}'), 'height', 120.0);
     await tester.pump();
     expect(tester.getTopLeft(find.text('below')).dy, 120);
-    expect(created.where((c) => c.method == 'create'), hasLength(1));
+    expect(created, hasLength(1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('on Android a placement hides while it is not drawn, but not under a dialog', (tester) async {
+    final drawn = mockNativeViews().drawn;
+    final nav = GlobalKey<NavigatorState>();
+    final scroll = ScrollController();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      home: SingleChildScrollView(
+        controller: scroll,
+        child: const Column(children: [KiroraPlacement(placementId: 'home'), SizedBox(height: 3000)]),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(drawn, isEmpty);
+    showDialog<void>(context: nav.currentContext!, builder: (_) => const AlertDialog());
+    await tester.pumpAndSettle();
+    expect(drawn, isEmpty);
+    nav.currentState!.pop();
+    nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+    await tester.pumpAndSettle();
+    expect(drawn, [false]);
+    nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(drawn, [false, true]);
+    scroll.jumpTo(1000);
+    await tester.pumpAndSettle();
+    expect(drawn, [false, true, false]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('on Android a placement in a hidden tab hides', (tester) async {
+    final drawn = mockNativeViews().drawn;
+    Widget tabs(int index) => MaterialApp(
+          home: IndexedStack(index: index, children: const [
+            Column(children: [KiroraPlacement(placementId: 'home')]),
+            SizedBox(),
+          ]),
+        );
+    await tester.pumpWidget(tabs(0));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(tabs(1));
+    await tester.pumpAndSettle();
+    expect(drawn, [false]);
+    await tester.pumpWidget(tabs(0));
+    await tester.pumpAndSettle();
+    expect(drawn, [false, true]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('on iOS an empty placement fits in a column that is already full', (tester) async {
+    mockNativeViews();
+    await tester.pumpWidget(const MaterialApp(
+      home: Center(
+        child: SizedBox(
+          height: 200,
+          child: Column(children: [SizedBox(height: 200), KiroraPlacement(placementId: 'home')]),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('a placement ID Kirora would refuse draws nothing', (tester) async {

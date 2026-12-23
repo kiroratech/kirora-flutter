@@ -12,7 +12,7 @@ export 'src/in_app.dart'
         KiroraInboxColor,
         KiroraInboxMessage,
         KiroraInboxMessageButton,
-        KiroraInboxMode,
+        KiroraInboxThemeMode,
         KiroraInboxShadow,
         KiroraInboxState,
         KiroraInboxTheme;

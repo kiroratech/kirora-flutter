@@ -1,3 +1,5 @@
+import 'json.dart';
+
 /// In-app messages in this app. On by default, following the workspace's setting.
 class KiroraInAppOptions {
   const KiroraInAppOptions({this.enabled = true, this.startPaused = false});
@@ -152,7 +154,7 @@ class KiroraInboxColor {
 
 enum KiroraInboxShadow { none, small, large }
 
-enum KiroraInboxMode { system, light, dark }
+enum KiroraInboxThemeMode { system, light, dark }
 
 /// Restyles Kirora's inbox button, panel and list. A value left out keeps the workspace's own.
 /// Never changes in-app messages.
@@ -163,7 +165,7 @@ class KiroraInboxTheme {
     this.baseFontSize,
     this.borderRadius,
     this.shadow,
-    this.mode = KiroraInboxMode.system,
+    this.mode = KiroraInboxThemeMode.system,
   });
 
   /// By the theme's names: `background`, `text`, `accent`, `buttonText`, `error`.
@@ -180,7 +182,7 @@ class KiroraInboxTheme {
   final KiroraInboxShadow? shadow;
 
   /// For an app with its own dark mode switch.
-  final KiroraInboxMode mode;
+  final KiroraInboxThemeMode mode;
 }
 
 // Between Dart and the native SDKs. Not exported.
@@ -198,16 +200,20 @@ Map<String, Object?>? inboxThemeToWire(KiroraInboxTheme? theme) => theme == null
         'mode': theme.mode.name,
       };
 
+/// Null when it has no name.
 KiroraInAppAction? inAppActionFromWire(Object? value) {
-  if (value is! Map || value['action'] is! String) return null;
-  return KiroraInAppAction(
-    action: value['action'] as String,
-    value: _text(value['value']),
-    messageId: _text(value['messageId']) ?? '',
-    dispatchId: _text(value['dispatchId']) ?? '',
-  );
+  if (value case {'action': final String action}) {
+    return KiroraInAppAction(
+      action: action,
+      value: stringOrNull(value['value']),
+      messageId: stringOrNull(value['messageId']) ?? '',
+      dispatchId: stringOrNull(value['dispatchId']) ?? '',
+    );
+  }
+  return null;
 }
 
+/// Null when its type isn't one this version knows.
 KiroraInAppEvent? inAppEventFromWire(Object? value) {
   if (value is! Map) return null;
   final type = KiroraInAppEventType.values.where((t) => t.name == value['type']).firstOrNull;
@@ -215,46 +221,58 @@ KiroraInAppEvent? inAppEventFromWire(Object? value) {
   final extras = value['extras'];
   return KiroraInAppEvent(
     type: type,
-    messageId: _text(value['messageId']) ?? '',
-    dispatchId: _text(value['dispatchId']) ?? '',
-    componentId: _text(value['componentId']),
-    reason: _text(value['reason']),
+    messageId: stringOrNull(value['messageId']) ?? '',
+    dispatchId: stringOrNull(value['dispatchId']) ?? '',
+    componentId: stringOrNull(value['componentId']),
+    reason: stringOrNull(value['reason']),
     extras: extras is Map ? {for (final e in extras.entries) '${e.key}': '${e.value}'} : const {},
   );
 }
 
-KiroraInboxState inboxStateFromWire(Object? value) {
-  if (value is! Map) return const KiroraInboxState();
-  final unread = value['unreadCount'];
+/// [onDrop] hears why something was left out, never what it said.
+KiroraInboxState inboxStateFromWire(Object? value, void Function(String reason) onDrop) {
+  if (value is! Map) {
+    onDrop('Inbox update unreadable: taken as empty.');
+    return const KiroraInboxState();
+  }
   return KiroraInboxState(
-    unreadCount: unread is num ? unread.toInt() : 0,
-    messages: inboxMessagesFromWire(value['messages']),
+    unreadCount: intOrNull(value['unreadCount']) ?? 0,
+    messages: inboxMessagesFromWire(value['messages'], onDrop),
     hasMore: value['hasMore'] == true,
   );
 }
 
-List<KiroraInboxMessage> inboxMessagesFromWire(Object? value) => value is! List
-    ? const []
-    : List.unmodifiable([
-        for (final m in value)
-          if (m is Map && m['messageId'] is String)
-            KiroraInboxMessage(
-              messageId: m['messageId'] as String,
-              dispatchId: _text(m['dispatchId']) ?? '',
-              title: _text(m['title']) ?? '',
-              body: _text(m['body']),
-              iconUrl: _text(m['iconUrl']),
-              imageUrl: _text(m['imageUrl']),
-              actionUrl: _text(m['actionUrl']),
-              buttons: [
-                if (m['buttons'] case final List<Object?> buttons)
-                  for (final b in buttons)
-                    if (b is Map) KiroraInboxMessageButton(title: _text(b['title']) ?? '', url: _text(b['url']) ?? ''),
-              ],
-              sentAt: DateTime.fromMillisecondsSinceEpoch((m['sentAt'] as num?)?.toInt() ?? 0),
-              read: m['read'] == true,
-              deletable: m['deletable'] == true,
-            ),
-      ]);
-
-String? _text(Object? value) => value is String ? value : null;
+/// [onDrop] hears why a message was left out, never what it said.
+List<KiroraInboxMessage> inboxMessagesFromWire(Object? value, void Function(String reason) onDrop) {
+  if (value is! List) {
+    onDrop('Inbox messages unreadable: taken as none.');
+    return const [];
+  }
+  final messages = <KiroraInboxMessage>[];
+  for (final m in value) {
+    if (m case {'messageId': final String messageId}) {
+      messages.add(
+        KiroraInboxMessage(
+          messageId: messageId,
+          dispatchId: stringOrNull(m['dispatchId']) ?? '',
+          title: stringOrNull(m['title']) ?? '',
+          body: stringOrNull(m['body']),
+          iconUrl: stringOrNull(m['iconUrl']),
+          imageUrl: stringOrNull(m['imageUrl']),
+          actionUrl: stringOrNull(m['actionUrl']),
+          buttons: [
+            if (m['buttons'] case final List<Object?> buttons)
+              for (final b in buttons)
+                if (b is Map) KiroraInboxMessageButton(title: stringOrNull(b['title']) ?? '', url: stringOrNull(b['url']) ?? ''),
+          ],
+          sentAt: DateTime.fromMillisecondsSinceEpoch(intOrNull(m['sentAt']) ?? 0),
+          read: m['read'] == true,
+          deletable: m['deletable'] == true,
+        ),
+      );
+    } else {
+      onDrop('Inbox message left out: it has no ID.');
+    }
+  }
+  return List.unmodifiable(messages);
+}

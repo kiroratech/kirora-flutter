@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart';
 
 import 'errors.dart';
@@ -160,7 +160,8 @@ class Kirora {
 
   void _stop() => _backend.stop();
 
-  /// For tests: stops and forgets the active instance.
+  /// Stops and forgets the active instance.
+  @visibleForTesting
   static void resetForTesting() {
     active?._stop();
     active = null;

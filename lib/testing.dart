@@ -72,16 +72,16 @@ class KiroraMock implements Kirora {
   String? sessionId;
   String? pushToken;
 
-  final _clicks = StreamController<NotificationData>.broadcast();
-  final _received = StreamController<NotificationData>.broadcast();
+  final _notificationClicks = StreamController<NotificationData>.broadcast();
+  final _notificationsReceived = StreamController<NotificationData>.broadcast();
 
   /// Delivers a tap to [onNotificationClicked] listeners, as the native SDK would.
-  void simulateNotificationClick(NotificationData data) => _clicks.add(data);
+  void simulateNotificationClick(NotificationData data) => _notificationClicks.add(data);
 
   /// Delivers an arriving push to [onNotificationReceived] listeners.
-  void simulateNotificationReceived(NotificationData data) => _received.add(data);
+  void simulateNotificationReceived(NotificationData data) => _notificationsReceived.add(data);
 
-  /// Thrown by the next [showMessage] and inbox calls while set (a [KiroraApiError], say).
+  /// While set, [showMessage] and the inbox calls that can fail throw it (a [KiroraApiError], say).
   KiroraError? inAppError;
 
   /// The inbox [onInboxChange] and [getInboxMessages] answer. Change it with [simulateInboxChange].
@@ -99,7 +99,7 @@ class KiroraMock implements Kirora {
   /// Runs an app action, as a message would.
   void simulateInAppAction(KiroraInAppAction action) => options.handleInAppAction?.call(action);
 
-  Future<void> _inApp(String method, [Object? arguments]) async {
+  Future<void> _recordOrThrow(String method, [Object? arguments]) async {
     _record(method, arguments);
     final error = inAppError;
     if (error != null) throw error;
@@ -112,7 +112,7 @@ class KiroraMock implements Kirora {
   void resumeInApp() => _record('resumeInApp');
 
   @override
-  Future<void> showMessage(String campaignId) => _inApp('showMessage', {'campaignId': campaignId});
+  Future<void> showMessage(String campaignId) => _recordOrThrow('showMessage', {'campaignId': campaignId});
 
   @override
   Stream<KiroraInAppEvent> get onInAppEvent => _inAppEvents.stream;
@@ -129,8 +129,8 @@ class KiroraMock implements Kirora {
   @override
   Stream<KiroraInboxState> get onInboxChange => Stream.multi((listener) {
         listener.add(inbox);
-        final heard = _inboxChanges.stream.listen(listener.add);
-        listener.onCancel = heard.cancel;
+        final subscription = _inboxChanges.stream.listen(listener.add);
+        listener.onCancel = subscription.cancel;
       }, isBroadcast: true);
 
   @override
@@ -140,17 +140,17 @@ class KiroraMock implements Kirora {
   }
 
   @override
-  Future<void> fetchNextInboxPage() => _inApp('fetchNextInboxPage');
+  Future<void> fetchNextInboxPage() => _recordOrThrow('fetchNextInboxPage');
 
   @override
   Future<void> markInboxMessageRead(String messageId, {bool read = true}) =>
-      _inApp('markInboxMessageRead', {'messageId': messageId, 'read': read});
+      _recordOrThrow('markInboxMessageRead', {'messageId': messageId, 'read': read});
 
   @override
-  Future<void> markAllInboxMessagesRead() => _inApp('markAllInboxMessagesRead');
+  Future<void> markAllInboxMessagesRead() => _recordOrThrow('markAllInboxMessagesRead');
 
   @override
-  Future<void> deleteInboxMessage(String messageId) => _inApp('deleteInboxMessage', {'messageId': messageId});
+  Future<void> deleteInboxMessage(String messageId) => _recordOrThrow('deleteInboxMessage', {'messageId': messageId});
 
   @override
   void openInboxMessage(String messageId, {KiroraInboxButtonType? button}) =>
@@ -186,7 +186,7 @@ class KiroraMock implements Kirora {
   void trackScreenView(String name) {
     _record('trackScreenView', {'name': name});
     if (!trackingConsent) return;
-    final event = _capture.screenView(name);
+    final event = _capture.trackScreenView(name);
     if (event != null) tracked.add(TrackedEvent(EventCapture.screenViewed, event.properties ?? {'name': name}));
   }
 
@@ -243,10 +243,10 @@ class KiroraMock implements Kirora {
   }
 
   @override
-  Stream<NotificationData> get onNotificationClicked => _clicks.stream;
+  Stream<NotificationData> get onNotificationClicked => _notificationClicks.stream;
 
   @override
-  Stream<NotificationData> get onNotificationReceived => _received.stream;
+  Stream<NotificationData> get onNotificationReceived => _notificationsReceived.stream;
 
   @override
   void onNewPushToken(String token) => _record('onNewPushToken', {'token': token});
