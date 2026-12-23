@@ -14,6 +14,8 @@
 - **iOS:** `identify()`, `logout()`, `track()` and `setPushConsent()` now take effect in the order
   you call them, even if you don't wait for each one. Before, an event tracked right after
   `logout()` could go to the user who was signing out.
+- `setPushEnabled()` now saves the choice as soon as you call it, so closing the app can't lose it.
+  If you call it several times without waiting, the last choice wins.
 - **iOS:** an event no longer loses its properties when a string in them contains half an emoji, as
   `substring()` can leave. That half is now sent as `�`, on Android too.
 - **Android:** a link now opens only a screen whose intent filter has the `BROWSABLE` category,

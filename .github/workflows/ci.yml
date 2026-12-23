@@ -47,6 +47,14 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
+  # On its own, so a failure doesn't stop the builds. The publish workflow runs it too.
+  bundled-ios:
+    name: Bundled iOS SDK matches its release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tool/check_kirora_ios.sh
+
   android:
     name: Android (example app, AGP 8 host)
     runs-on: ubuntu-latest

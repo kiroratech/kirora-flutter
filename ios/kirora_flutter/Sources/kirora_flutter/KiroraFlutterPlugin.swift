@@ -139,8 +139,9 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         case "getPushStatus":
             Task { @MainActor in result(await kirora.getPushStatus().rawValue) }
         case "setPushEnabled":
-            let enabled = args["enabled"] as? Bool == true
-            answerOrFail(result) { await kirora.setPushEnabled(enabled) }
+            // Not inside the task: the choice is saved now, and the last of several calls wins.
+            let change = kirora.startSetPushEnabled(args["enabled"] as? Bool == true)
+            answerOrFail(result) { await change.value }
         case "flush":
             answerOrFail(result) { await kirora.flush() }
         case "getState":
