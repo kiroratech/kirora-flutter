@@ -20,8 +20,8 @@ class EventCapture {
   /// `track()`'s copy, taken at the call: null when a property cannot be sent as JSON.
   PendingEvent? copy(String name, Map<String, Object?>? properties) {
     try {
-      final props = jsonSnapshot(properties ?? const <String, Object?>{})! as Map<String, Object?>;
-      return PendingEvent._(name, props, hadProperties: properties != null, screen: false);
+      final props = jsonMapSnapshot(properties ?? const {});
+      return PendingEvent._(name, props, hadProperties: properties != null, isScreenView: false);
     } on UnrepresentableValue catch (e) {
       _onError('Event dropped: a property cannot be sent as JSON (${e.category}).');
     } catch (e) {
@@ -31,20 +31,19 @@ class EventCapture {
   }
 
   /// `trackScreenView()`'s event, as `Screen Viewed`.
-  PendingEvent screen(String name) =>
-      PendingEvent._(screenViewed, {'name': name}, hadProperties: true, screen: true);
+  PendingEvent copyScreenView(String name) =>
+      PendingEvent._(screenViewed, jsonMapSnapshot({'name': name}), hadProperties: true, isScreenView: true);
 
   /// Runs `beforeSend` on [event]: null when it is dropped. For an event the app tracked,
   /// [CapturedEvent.properties] is null when the app gave none and the hook added none; for a screen
   /// view, null when it goes unchanged (the native SDK's own screen view).
   CapturedEvent? release(PendingEvent event) {
-    if (event.screen && !hasHook) return const CapturedEvent(null);
+    if (event.isScreenView && !hasHook) return const CapturedEvent(null);
     try {
       // The copy is this event's own, so the hook gets it without a second copy.
-      final kept = _runner.run(event.name, event.properties, <String, Object?>{}, detached: true);
-      if (kept == null) return null;
-      final p = kept.properties;
-      if (event.screen) return CapturedEvent(p.length == 1 && p['name'] == event.properties['name'] ? null : p);
+      final p = _runner.run(event.name, event.properties);
+      if (p == null) return null;
+      if (event.isScreenView) return CapturedEvent(p.length == 1 && p['name'] == event.properties['name'] ? null : p);
       return CapturedEvent(!event.hadProperties && p.isEmpty ? null : p);
     } catch (e) {
       _onError('Event dropped: ${e.runtimeType}.');
@@ -58,19 +57,19 @@ class EventCapture {
     return pending == null ? null : release(pending);
   }
 
-  CapturedEvent? screenView(String name) => release(screen(name));
+  CapturedEvent? trackScreenView(String name) => release(copyScreenView(name));
 
   static const screenViewed = 'Screen Viewed';
 }
 
 /// An event copied at the call, waiting for `beforeSend`.
 class PendingEvent {
-  PendingEvent._(this.name, this.properties, {required this.hadProperties, required this.screen});
+  PendingEvent._(this.name, this.properties, {required this.hadProperties, required this.isScreenView});
 
   final String name;
   final Map<String, Object?> properties;
   final bool hadProperties;
-  final bool screen;
+  final bool isScreenView;
 }
 
 class CapturedEvent {

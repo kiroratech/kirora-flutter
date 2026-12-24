@@ -1,6 +1,8 @@
 // ignore_for_file: prefer_initializing_formals
 import 'dart:async';
 
+import 'in_app.dart';
+
 /// How much the SDK prints. Never includes tokens or event data.
 enum LogLevel { none, error, debug }
 
@@ -109,6 +111,11 @@ class KiroraOptions {
     this.beforeSend,
     this.onAuthenticationFailed,
     this.handleDeepLink,
+    this.inApp = const KiroraInAppOptions(),
+    this.linkSchemes = const {},
+    this.allowCustomHtml = false,
+    this.handleInAppAction,
+    this.inboxTheme,
   });
 
   /// The workspace's public key (`kirora_pk_…`), safe to ship.
@@ -149,7 +156,24 @@ class KiroraOptions {
   /// out or ask them to sign in again.
   final void Function(AuthenticationFailureReason reason)? onAuthenticationFailed;
 
-  /// Called with a push's link when it is tapped; answer `true` when the app opened it itself.
+  /// Called with the link of a push, an in-app message or an inbox message when the user taps it;
+  /// answer `true` when the app opened it itself.
   /// Otherwise the SDK opens it, as it also does without an answer within 1.5 seconds.
   final FutureOr<bool> Function(Uri url)? handleDeepLink;
+
+  /// In-app messages and the inbox: on by default, following the workspace's setting.
+  final KiroraInAppOptions inApp;
+
+  /// Link schemes messages may open besides `https`, such as `exampleapp` or `mailto`.
+  final Set<String> linkSchemes;
+
+  /// Lets messages with custom HTML run in this app, in a sandbox.
+  final bool allowCustomHtml;
+
+  /// Called when a message runs an app action, such as opening your chat. Without it, the action
+  /// fails and the message stays open.
+  final void Function(KiroraInAppAction action)? handleInAppAction;
+
+  /// The look of Kirora's inbox, over the workspace's theme. Change it later with `setInboxTheme`.
+  final KiroraInboxTheme? inboxTheme;
 }

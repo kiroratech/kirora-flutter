@@ -14,35 +14,24 @@ class BeforeSendRunner {
 
   bool _running = false;
 
-  /// With [detached], [properties] and [context] are already this event's own JSON copies, so the
-  /// hook is handed them without copying again.
-  ({Map<String, Object?> properties, Map<String, Object?> context})? run(
-    String name,
-    Map<String, Object?> properties,
-    Map<String, Object?> context, {
-    bool detached = false,
-  }) {
+  /// The properties to send, or null when the event is dropped. [properties] is already this event's
+  /// own JSON copy, so the hook is handed it without copying again.
+  Map<String, Object?>? run(String name, Map<String, Object?> properties) {
     final hook = this.hook;
-    if (hook == null) return (properties: properties, context: context);
+    if (hook == null) return properties;
     if (_running) {
       onDrop('re-entry');
       return null;
     }
     _running = true;
     try {
-      final answer = hook(BeforeSendEvent(
-        name: name,
-        properties: detached ? properties : jsonSnapshot(properties)! as Map<String, Object?>,
-        context: detached ? context : jsonSnapshot(context)! as Map<String, Object?>,
-      ));
+      final answer = hook(BeforeSendEvent(name: name, properties: properties, context: {}));
       if (answer == null) {
         onDrop('dropped');
         return null;
       }
-      return (
-        properties: jsonSnapshot(answer.properties)! as Map<String, Object?>,
-        context: jsonSnapshot(answer.context)! as Map<String, Object?>,
-      );
+      jsonMapSnapshot(answer.context); // Never sent, but an answer JSON can't hold drops the event.
+      return jsonMapSnapshot(answer.properties);
     } on UnrepresentableValue {
       onDrop('unserializable');
       return null;

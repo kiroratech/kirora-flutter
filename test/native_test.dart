@@ -72,6 +72,12 @@ void main() {
       'hasForegroundHandler': false,
       'hasDeepLinkHandler': false,
       'hasAuthenticationFailedHandler': false,
+      'inAppEnabled': true,
+      'inAppStartPaused': false,
+      'linkSchemes': <String>[],
+      'allowCustomHtml': false,
+      'hasInAppActionHandler': false,
+      'inboxTheme': null,
       'generation': isA<int>(),
       'sdkVersion': sdkVersion,
     });
@@ -509,6 +515,34 @@ void main() {
       ]);
     });
 
+    test('half an emoji is replaced, in keys, values and what beforeSend adds, and a whole one stays', () async {
+      final half = 'Hi 😀'.substring(0, 4);
+      final k = withHook((e) => e.name == 'Hook'
+          ? BeforeSendEvent(name: e.name, properties: {...e.properties, 'added': half}, context: e.context)
+          : e);
+      k.track('Plain', {
+        half: half,
+        'whole': 'Hi 😀',
+        'nested': {
+          half: [half, '😀'.substring(1)],
+        },
+      });
+      k.track('Hook');
+      k.trackScreenView(half);
+      await pumpEventQueue();
+      final json = [for (final c in sent().take(2)) (c.arguments as Map)['properties'] as String];
+      expect(json.join(), isNot(matches(RegExp(r'\\u[dD][89a-fA-F]'))));
+      expect(jsonDecode(json.first), {
+        'Hi \uFFFD': 'Hi \uFFFD',
+        'whole': 'Hi 😀',
+        'nested': {
+          'Hi \uFFFD': ['Hi \uFFFD', '\uFFFD'],
+        },
+      });
+      expect(jsonDecode(json.last), {'added': 'Hi \uFFFD'});
+      expect(sent().last.method, 'trackScreenView');
+    });
+
     test('a throw, an answer JSON cannot hold, or tracking from inside the hook drops the event', () async {
       late Kirora k;
       k = withHook((e) {
@@ -566,6 +600,11 @@ void main() {
 
     expect(await ask('https://mine.example/x'), isTrue);
     expect(got, Uri.parse('https://mine.example/x'));
+    // The user's answer, as the native SDK encoded it.
+    const answered = 'https://mine.example/buy?plan=Pro%20%2B%2010%25%20%26%20more#plans';
+    expect(await ask(answered), isTrue);
+    expect(got.toString(), answered);
+    expect(got!.queryParameters, {'plan': 'Pro + 10% & more'});
     expect(await ask('https://other.example/'), isFalse);
     // Too late: the native SDK stopped waiting and opened it, so the app's router is never called.
     got = null;

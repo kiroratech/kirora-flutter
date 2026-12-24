@@ -9,7 +9,15 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
 
 jobs:
+  # Builds for Android and iOS against the released native SDKs, as customers' apps do: it fails if
+  # a version this package names isn't published, or is too old for the plugin's code.
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   publish:
+    needs: checks
     runs-on: ubuntu-latest
     # Approval rules for publishing live on this environment (Settings > Environments).
     environment: pub.dev

@@ -72,14 +72,89 @@ class KiroraMock implements Kirora {
   String? sessionId;
   String? pushToken;
 
-  final _clicks = StreamController<NotificationData>.broadcast();
-  final _received = StreamController<NotificationData>.broadcast();
+  final _notificationClicks = StreamController<NotificationData>.broadcast();
+  final _notificationsReceived = StreamController<NotificationData>.broadcast();
 
   /// Delivers a tap to [onNotificationClicked] listeners, as the native SDK would.
-  void simulateNotificationClick(NotificationData data) => _clicks.add(data);
+  void simulateNotificationClick(NotificationData data) => _notificationClicks.add(data);
 
   /// Delivers an arriving push to [onNotificationReceived] listeners.
-  void simulateNotificationReceived(NotificationData data) => _received.add(data);
+  void simulateNotificationReceived(NotificationData data) => _notificationsReceived.add(data);
+
+  /// While set, [showMessage] and the inbox calls that can fail throw it (a [KiroraApiError], say).
+  KiroraError? inAppError;
+
+  /// The inbox [onInboxChange] and [getInboxMessages] answer. Change it with [simulateInboxChange].
+  KiroraInboxState inbox = const KiroraInboxState();
+
+  final _inAppEvents = StreamController<KiroraInAppEvent>.broadcast();
+  final _inboxChanges = StreamController<KiroraInboxState>.broadcast();
+
+  /// Delivers what happened to a message to [onInAppEvent] listeners.
+  void simulateInAppEvent(KiroraInAppEvent event) => _inAppEvents.add(event);
+
+  /// Changes [inbox] and tells [onInboxChange] listeners.
+  void simulateInboxChange(KiroraInboxState state) => _inboxChanges.add(inbox = state);
+
+  /// Runs an app action, as a message would.
+  void simulateInAppAction(KiroraInAppAction action) => options.handleInAppAction?.call(action);
+
+  Future<void> _recordOrThrow(String method, [Object? arguments]) async {
+    _record(method, arguments);
+    final error = inAppError;
+    if (error != null) throw error;
+  }
+
+  @override
+  void pauseInApp() => _record('pauseInApp');
+
+  @override
+  void resumeInApp() => _record('resumeInApp');
+
+  @override
+  Future<void> showMessage(String campaignId) => _recordOrThrow('showMessage', {'campaignId': campaignId});
+
+  @override
+  Stream<KiroraInAppEvent> get onInAppEvent => _inAppEvents.stream;
+
+  @override
+  void openInbox() => _record('openInbox');
+
+  @override
+  void closeInbox() => _record('closeInbox');
+
+  @override
+  void setInboxTheme(KiroraInboxTheme? theme) => _record('setInboxTheme', {'theme': theme});
+
+  @override
+  Stream<KiroraInboxState> get onInboxChange => Stream.multi((listener) {
+        listener.add(inbox);
+        final subscription = _inboxChanges.stream.listen(listener.add);
+        listener.onCancel = subscription.cancel;
+      }, isBroadcast: true);
+
+  @override
+  Future<List<KiroraInboxMessage>> getInboxMessages() async {
+    _record('getInboxMessages');
+    return inbox.messages;
+  }
+
+  @override
+  Future<void> fetchNextInboxPage() => _recordOrThrow('fetchNextInboxPage');
+
+  @override
+  Future<void> markInboxMessageRead(String messageId, {bool read = true}) =>
+      _recordOrThrow('markInboxMessageRead', {'messageId': messageId, 'read': read});
+
+  @override
+  Future<void> markAllInboxMessagesRead() => _recordOrThrow('markAllInboxMessagesRead');
+
+  @override
+  Future<void> deleteInboxMessage(String messageId) => _recordOrThrow('deleteInboxMessage', {'messageId': messageId});
+
+  @override
+  void openInboxMessage(String messageId, {KiroraInboxButtonType? button}) =>
+      _record('openInboxMessage', {'messageId': messageId, 'button': button?.name});
 
   void _record(String method, [Object? arguments]) => calls.add(MethodCall(method, arguments));
 
@@ -111,7 +186,7 @@ class KiroraMock implements Kirora {
   void trackScreenView(String name) {
     _record('trackScreenView', {'name': name});
     if (!trackingConsent) return;
-    final event = _capture.screenView(name);
+    final event = _capture.trackScreenView(name);
     if (event != null) tracked.add(TrackedEvent(EventCapture.screenViewed, event.properties ?? {'name': name}));
   }
 
@@ -168,10 +243,10 @@ class KiroraMock implements Kirora {
   }
 
   @override
-  Stream<NotificationData> get onNotificationClicked => _clicks.stream;
+  Stream<NotificationData> get onNotificationClicked => _notificationClicks.stream;
 
   @override
-  Stream<NotificationData> get onNotificationReceived => _received.stream;
+  Stream<NotificationData> get onNotificationReceived => _notificationsReceived.stream;
 
   @override
   void onNewPushToken(String token) => _record('onNewPushToken', {'token': token});

@@ -24,7 +24,9 @@ a device. CI builds both platforms against the released native SDKs on every cha
 1. Set the new version in `pubspec.yaml` and `lib/src/version.dart` (a test checks they agree),
    and add it to `CHANGELOG.md`. For a new kirora-ios, run `tool/sync_kirora_ios.sh <tag>` and
    set the same exact version in `ios/kirora_flutter/Package.swift`; for a new Android SDK, the
-   default in `android/build.gradle.kts`. Update the native versions the README names.
+   default in `android/build.gradle.kts`. Update the native versions the README names. CI fails if
+   `ios/Kirora` isn't exactly the release that `Package.swift` names (`tool/check_kirora_ios.sh`).
 2. Merge to `main` with CI green.
-3. Tag the commit `vX.Y.Z` and push the tag. The "Publish to pub.dev" workflow tests the package
-   and publishes it; pub.dev accepts only tags matching `v{{version}}` from this repository.
+3. Tag the commit `vX.Y.Z` and push the tag. The "Publish to pub.dev" workflow runs
+   the CI checks, which build both platforms against the released native SDKs, and then
+   publishes. pub.dev accepts only tags matching `v{{version}}` from this repository.

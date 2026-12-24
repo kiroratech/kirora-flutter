@@ -1,8 +1,9 @@
 # Kirora Flutter SDK
 
 Track what your signed-in users do in your Flutter app (events, screen views and sessions)
-and reach them with push notifications, through one Dart API. The plugin uses Kirora's
-native Android and iOS SDKs for event storage, retries, consent and notification handling.
+and reach them with push notifications, in-app messages and an inbox, through one Dart API.
+The plugin uses Kirora's native Android and iOS SDKs for event storage, retries, consent,
+notifications and drawing messages.
 
 Kirora represents each signed-in user as a **contact**. Your server signs a user token whose
 `sub` claim is your stable user ID; Kirora uses it as the contact's `externalId`. The events
@@ -26,6 +27,7 @@ sign-in wait on the device and are sent as the next user you identify.
 - [Track events](#track-events)
 - [Consent and device settings](#consent-and-device-settings)
 - [Push notifications](#push-notifications)
+- [In-app messages and the inbox](#in-app-messages-and-the-inbox)
 - [Check your integration](#check-your-integration)
 - [State, errors and privacy](#state-errors-and-privacy)
 - [Testing your app](#testing-your-app)
@@ -43,7 +45,7 @@ sign-in wait on the device and are sent as the next user you identify.
 
 The native SDKs come with the plugin; there is nothing to add:
 
-- **Android:** `io.kirora:android-sdk` and `android-sdk-push` 0.1.0 from Maven Central, with
+- **Android:** `io.kirora:android-sdk` and `android-sdk-push` 0.2.0 from Maven Central, with
   Firebase Messaging 26 (beside your own `firebase_messaging`, Gradle uses the higher
   version). An app that doesn't use push can leave it out, with no Firebase and no
   notification permission: add `kiroraPush=false` to `android/gradle.properties`. The push
@@ -111,7 +113,8 @@ kirora.track('Order Completed', {'order_id': 'ORD-1042', 'total': 125.00, 'curre
 
 **6. Check it arrived:** see [Check your integration](#check-your-integration).
 
-Push is optional: see [Push notifications](#push-notifications).
+Push is optional: see [Push notifications](#push-notifications). In-app messages are on by
+default: see [In-app messages and the inbox](#in-app-messages-and-the-inbox).
 
 ## Identify and sign out
 
@@ -360,7 +363,7 @@ final received = kirora.onNotificationReceived.listen((data) {
 ```dart
 handleDeepLink: (url) {
   if (url.scheme != 'https' || url.host != 'app.example.com') return false;
-  router.go(url.path);
+  router.go(url.hasQuery ? '${url.path}?${url.query}' : url.path); // keeps a chosen plan
   return true;
 },
 ```
@@ -374,6 +377,122 @@ link.
 On iOS, a link you don't take opens in Safari or in the app that owns that universal link.
 Route your own universal links here, not through `KiroraUniversalLinkHosts`: Flutter's app
 delegate accepts every web link, so a listed host would never reach your router.
+
+## In-app messages and the inbox
+
+In-app messages are on by default and follow your workspace's setting. They show only while a
+user is signed in with `identify()`. Pop-ups, banners and full-screen messages need no code.
+
+```dart
+final kirora = Kirora(KiroraOptions(
+  clientKey: 'kirora_pk_REPLACE_ME',
+  fetchUserToken: myServer.kiroraUserToken,
+  inApp: const KiroraInAppOptions(startPaused: true), // nothing covers your splash screen
+  linkSchemes: const {'myapp'}, // links may open https and myapp://
+  handleInAppAction: (action) {
+    if (action.action == 'open_chat') openChat(topic: action.value);
+  },
+));
+
+// Once your first screen shows:
+kirora.resumeInApp();
+```
+
+- **Screens:** a message can be limited to some screens. The SDK matches the name in your
+  latest `trackScreenView(name)`, so call it on each screen.
+- **Links:** a message can only open links that use `https` or a scheme in `linkSchemes`.
+  `handleDeepLink` gets each of them first, and the SDK opens the ones you don't handle. If your
+  app handles its own scheme, add it to `linkSchemes`. A link can carry the user's answer, such as
+  `?plan=pro_monthly`: read it with `url.queryParameters['plan']`.
+- **App actions:** a button can ask your app to do something, such as open your chat.
+  `handleInAppAction` gets the action's name and value. The value can be the user's answer.
+- **Prices:** a user can change a link. Use the plan in a link or action only to know which plan
+  was chosen, and look up its price on your server. Never take the price from the link.
+- **Pausing:** `pauseInApp()` holds back new messages, for example during checkout, until
+  `resumeInApp()`. A message already on screen stays.
+- **On demand:** `await kirora.showMessage(campaignId)` shows a campaign that is set to show on
+  demand. It throws `KiroraApiError` for any other campaign.
+- **Custom HTML:** messages with custom HTML show only with `allowCustomHtml: true`.
+- **Events:** `kirora.onInAppEvent` tells you when a message is shown, clicked, dismissed or
+  fails. It never includes the user's answers.
+- **Turning it off:** `inApp: KiroraInAppOptions.off` turns off messages and the inbox in this
+  app.
+
+### Inline messages
+
+Put a `KiroraPlacement` where the message should go, with the placement ID you use in Kirora.
+It takes no space until there is a message, and its height follows the message:
+
+```dart
+Column(children: [
+  const KiroraPlacement(placementId: 'home_top'),
+  // the rest of your screen
+])
+```
+
+### Tooltips
+
+Wrap the widget a tooltip should point at in a `KiroraElement`, with the element ID you use in
+Kirora. The tooltip waits until the widget is on screen:
+
+```dart
+KiroraElement(
+  elementId: 'save_button',
+  child: FilledButton(onPressed: save, child: const Text('Save')),
+)
+```
+
+A tour scrolls to its next widget. In a lazy list, such as `ListView.builder`, it can only
+scroll to a widget the list has already built.
+
+### The inbox
+
+`KiroraInboxButton()` shows your workspace's inbox icon with the unread count, and opens the
+inbox. To open it from your own button, call `kirora.openInbox()`.
+
+To show the inbox in your own screen or tab, use `KiroraInbox()`. It fills the space it is given
+and has no title, because the screen is yours:
+
+```dart
+Scaffold(
+  appBar: AppBar(title: const Text('Messages')),
+  body: const KiroraInbox(),
+)
+```
+
+The button and the list show nothing while nobody is signed in or in-app messages are off.
+
+They follow your workspace's theme. To change their look, set `inboxTheme` in the options, or
+call `setInboxTheme` later, for example when the user turns on dark mode in your app. What you
+leave out keeps the workspace's look, and `setInboxTheme(null)` goes back to it. In-app messages
+don't change.
+
+```dart
+kirora.setInboxTheme(const KiroraInboxTheme(
+  colors: {'accent': KiroraInboxColor.modes(light: '#0A7F5A', dark: '#5FD3AE')},
+  baseFontSize: 17, // 12 to 20
+  mode: KiroraInboxThemeMode.dark,
+));
+```
+
+`fontFamily` must name a font the Android or iOS app knows. A font declared only in
+`pubspec.yaml` won't work.
+
+To draw your own list, listen to `onInboxChange`. Show each message's whole title and body:
+
+```dart
+final inbox = kirora.onInboxChange.listen((state) {
+  // state.unreadCount, state.messages, state.hasMore
+});
+
+kirora.openInboxMessage(message.messageId); // opens its link, marks it read, reports the click
+await kirora.markInboxMessageRead(message.messageId, read: false);
+await kirora.deleteInboxMessage(message.messageId); // only if message.deletable
+await kirora.fetchNextInboxPage(); // loads older messages, while state.hasMore is true
+// When done: await inbox.cancel();
+```
+
+`unreadCount` covers the whole inbox, not only the messages loaded so far.
 
 ## Check your integration
 
@@ -411,8 +530,10 @@ known once setup has answered, and reports `true` until then.
 ### Errors
 
 `KiroraError` is the base exception. `UserTokenError` is a failed user token, and
-`KiroraApiError` adds `status`, `code`, `retryAfterMs` and `retryable`. Only `identify()`
-and `setPushConsent()` throw; `track()`, `logout()`, `flush()` and the push calls never do.
+`KiroraApiError` adds `status`, `code`, `retryAfterMs` and `retryable`. These calls throw:
+`identify()`, `setPushConsent()`, `showMessage()`, `fetchNextInboxPage()`,
+`markInboxMessageRead()`, `markAllInboxMessagesRead()` and `deleteInboxMessage()`. The others,
+such as `track()`, `logout()` and `flush()`, never do.
 
 ### Privacy
 
@@ -434,6 +555,10 @@ Push registration details, delivery receipts and notification taps are operation
 push reports and are separate from behavioural tracking consent and marketing push
 consent. Disabling behavioural tracking does not disable those operational reports.
 
+For in-app messages, the SDK reports when a message is shown, clicked or dismissed only with
+tracking consent. Without it, the SDK reports only what the user entered: survey answers, and
+clicks that save a choice.
+
 It never sends hardware or advertising identifiers. The device id is a random value the
 SDK creates and keeps in the app's own storage; it is deleted with the app.
 
@@ -451,8 +576,8 @@ final event = kirora.tracked.single;
 ```
 
 It records calls and events, lets you set state and errors, and can simulate notification
-streams. Like the real client, it skips `beforeSend` for events tracking doesn't allow. It
-has no native queue, authentication or push.
+streams, in-app events and inbox changes. Like the real client, it skips `beforeSend` for
+events tracking doesn't allow. It has no native queue, authentication or push.
 
 ## Advanced
 
@@ -465,7 +590,8 @@ replacement:
 
 - `Kirora.active` is the latest client. Creating another stops the previous one: it then
   sends nothing but push tokens (`onNewPushToken()`, which belong to the device), and its
-  `identify()` and `setPushConsent()` throw `KiroraError`. Identify again after setting up.
+  `identify()` and the other calls that can [throw](#errors) throw `KiroraError`. Identify again
+  after setting up.
 - A `setTrackingConsent` choice made just before a replacement or `destroy()` still reaches
   the native SDK first.
 - With several Flutter engines (add-to-app), the engine that set Kirora up last owns the
