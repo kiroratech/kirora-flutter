@@ -9,6 +9,7 @@ import 'elements.dart';
 import 'errors.dart';
 import 'in_app.dart';
 import 'json.dart';
+import 'native_in_app.dart';
 import 'options.dart';
 import 'version.dart';
 
@@ -17,7 +18,7 @@ const kiroraChannelName = 'io.kirora.flutter/sdk';
 /// Hands every call to the native Kirora SDK (Android, iOS) over a method channel. `fetchUserToken`
 /// stays in Dart: the native SDK calls back into it over the same channel. There is one native client
 /// per app, so once [stop]ped (replaced by a newer instance, or destroyed) this backend sends nothing.
-class NativeBackend {
+class NativeBackend implements NativeCalls {
   final LogLevel _logLevel;
 
   /// This instance's native client. This handler takes over the channel before its `configure`
@@ -32,7 +33,8 @@ class NativeBackend {
   NativeBackend(KiroraOptions options, this._channel, {bool available = true})
       : _logLevel = options.logLevel,
         _consentByDefault = !options.requireTrackingConsent {
-    _capture = EventCapture(options.beforeSend, onError: _logError);
+    _capture = EventCapture(options.beforeSend, onError: logError);
+    inApp = NativeInApp(this, options.handleInAppAction);
     if (!available) {
       _becomeUnavailable();
       _configured = Future<void>.error(MissingPluginException())..ignore();
@@ -43,7 +45,6 @@ class NativeBackend {
     final push = options.push;
     final onForegroundNotification = push?.onForegroundNotification;
     final onAuthenticationFailed = options.onAuthenticationFailed;
-    final handleInAppAction = options.handleInAppAction;
     ElementRegistry.instance; // Clears what a hot restart left in the plugin.
     // The native SDK calls back for the app's token, the foreground decision, taps and pushes.
     _channel.setMethodCallHandler((call) async {
@@ -66,7 +67,7 @@ class NativeBackend {
           try {
             return await onForegroundNotification(_stringMap(call.arguments)) != false;
           } catch (e) {
-            _logError('onForegroundNotification threw: ${e.runtimeType}');
+            logError('onForegroundNotification threw: ${e.runtimeType}');
             return true;
           }
         case 'handleDeepLink':
@@ -75,19 +76,19 @@ class NativeBackend {
           final url = link is String && link.isNotEmpty ? Uri.tryParse(link) : null;
           if (handleDeepLink == null) return false;
           if (url == null) {
-            _logDebug('handleDeepLink not called: the link is not a valid address');
+            logDebug('handleDeepLink not called: the link is not a valid address');
             return false;
           }
           // The native SDK has stopped waiting and opened the link itself: the app must not also.
           final deadline = args['deadline'];
           if (deadline is num && DateTime.now().millisecondsSinceEpoch > deadline) {
-            _logDebug('handleDeepLink not called: the SDK stopped waiting and opened the link');
+            logDebug('handleDeepLink not called: the SDK stopped waiting and opened the link');
             return false;
           }
           try {
             return await handleDeepLink(url) == true;
           } catch (e) {
-            _logError('handleDeepLink threw: ${e.runtimeType}');
+            logError('handleDeepLink threw: ${e.runtimeType}');
             return false;
           }
         case 'authenticationFailed':
@@ -95,44 +96,20 @@ class NativeBackend {
           if (onAuthenticationFailed == null || args['generation'] != _generation) return null;
           final reason = AuthenticationFailureReason.values.where((r) => r.wireName == args['reason']).firstOrNull;
           if (reason == null) {
-            _logDebug('onAuthenticationFailed not called: unknown reason ${args['reason']}');
+            logDebug('onAuthenticationFailed not called: unknown reason ${args['reason']}');
             return null;
           }
           try {
             onAuthenticationFailed(reason);
           } catch (e) {
-            _logError('onAuthenticationFailed threw: ${e.runtimeType}');
+            logError('onAuthenticationFailed threw: ${e.runtimeType}');
           }
-        case 'inAppAction':
-          final action = inAppActionFromWire(call.arguments);
-          if (handleInAppAction == null) return null;
-          if (action == null) {
-            _logDebug('In-app action ignored: it has no name');
-            return null;
-          }
-          try {
-            handleInAppAction(action);
-          } catch (e) {
-            _logError('handleInAppAction threw: ${e.runtimeType}');
-          }
-        case 'inAppEvent':
-          final event = inAppEventFromWire(call.arguments);
-          if (event == null) {
-            _logDebug('In-app event ignored: unknown type');
-            return null;
-          }
-          _inAppEvents.add(event);
-        case 'inboxChanged':
-          // Sent before setup answered, it is from the client this one replaced; with no listener,
-          // it would wait for the next one. Either could be an earlier user's.
-          if (!_hasConfigured || !_inboxChanges.hasListener) return null;
-          _inboxChanges.add(_lastInbox = inboxStateFromWire(call.arguments, _logDebug));
         case 'notificationClicked':
           _notificationClicks.add(_stringMap(call.arguments));
         case 'notificationReceived':
           _notificationsReceived.add(_stringMap(call.arguments));
         default:
-          throw MissingPluginException();
+          if (!inApp.handle(call, isSetUp: _hasConfigured)) throw MissingPluginException();
       }
       return null;
     });
@@ -157,7 +134,7 @@ class NativeBackend {
       'inAppStartPaused': options.inApp.startPaused,
       'linkSchemes': options.linkSchemes.toList(),
       'allowCustomHtml': options.allowCustomHtml,
-      'hasInAppActionHandler': handleInAppAction != null,
+      'hasInAppActionHandler': options.handleInAppAction != null,
       'inboxTheme': inboxThemeToWire(options.inboxTheme),
       'generation': _generation,
       'sdkVersion': sdkVersion,
@@ -174,7 +151,7 @@ class NativeBackend {
       // Kept for the calls that throw (identify), so the app hears the real cause.
       final message = e is PlatformException ? (e.message ?? e.code) : '$e';
       _setupError = KiroraError('Kirora could not be set up: $message');
-      _logError('native setup failed: $message');
+      logError('native setup failed: $message');
     });
     // Setup's own turn ends before any call waiting behind it resumes.
     _configured = configured.whenComplete(() {
@@ -194,7 +171,7 @@ class NativeBackend {
     _isAvailable = false;
     if (_loggedUnavailable) return;
     _loggedUnavailable = true;
-    _logError(unavailableMessage);
+    logError(unavailableMessage);
   }
 
   /// Logged once where there is no native Kirora SDK.
@@ -202,6 +179,9 @@ class NativeBackend {
       "The native Kirora SDK isn't linked, so Kirora does nothing. It runs on Android and iOS: run the "
       "app there, and rebuild it after adding kirora_flutter. In your app's tests, use KiroraMock from "
       "package:kirora_flutter/testing.dart.";
+
+  /// In-app messages and the inbox.
+  late final NativeInApp inApp;
 
   final MethodChannel _channel;
   late final Future<void> _configured;
@@ -230,7 +210,8 @@ class NativeBackend {
   int _unsentConsentCount = 0;
   late final EventCapture _capture;
 
-  void _logError(String message) {
+  @override
+  void logError(String message) {
     // ignore: avoid_print
     if (_logLevel != LogLevel.none) print('[Kirora] $message');
   }
@@ -238,8 +219,8 @@ class NativeBackend {
   /// What went wrong, without the message: it could hold the app's data.
   static Object _kindOf(Object error) => error is PlatformException ? error.code : error.runtimeType;
 
-  /// For what is left out or replaced by a default. Never says what it held.
-  void _logDebug(String message) {
+  @override
+  void logDebug(String message) {
     // ignore: avoid_print
     if (_logLevel == LogLevel.debug) print('[Kirora] $message');
   }
@@ -250,64 +231,10 @@ class NativeBackend {
   late final StreamController<NotificationData> _notificationsReceived =
       StreamController.broadcast(onListen: _syncNotificationListeners, onCancel: _syncNotificationListeners);
 
-  void _syncNotificationListeners() => _sendAndForget('setNotificationEvents', {
+  void _syncNotificationListeners() => sendAndForget('setNotificationEvents', {
         'clicked': _notificationClicks.hasListener,
         'received': _notificationsReceived.hasListener,
       });
-
-  late final StreamController<KiroraInAppEvent> _inAppEvents =
-      StreamController.broadcast(onListen: _syncInAppListeners, onCancel: _syncInAppListeners);
-  late final StreamController<KiroraInboxState> _inboxChanges = StreamController.broadcast(
-    onListen: _syncInAppListeners,
-    onCancel: () {
-      _lastInbox = null;
-      _syncInAppListeners();
-    },
-  );
-
-  /// What the native SDK said last, for a listener that joins others: it only tells the first.
-  KiroraInboxState? _lastInbox;
-
-  void _syncInAppListeners() => _sendAndForget('setInAppEvents', {
-        'events': _inAppEvents.hasListener,
-        'inbox': _inboxChanges.hasListener,
-      });
-
-  Stream<KiroraInAppEvent> get onInAppEvent => _inAppEvents.stream;
-
-  Stream<KiroraInboxState> get onInboxChange => Stream.multi((listener) {
-        final last = _lastInbox;
-        if (last != null) listener.add(last);
-        final subscription = _inboxChanges.stream.listen(listener.add, onDone: listener.close);
-        listener.onCancel = subscription.cancel;
-      }, isBroadcast: true);
-
-  void pauseInApp() => _sendAndForget('pauseInApp');
-
-  void resumeInApp() => _sendAndForget('resumeInApp');
-
-  Future<void> showMessage(String campaignId) => _sendOrThrow('showMessage', {'campaignId': campaignId});
-
-  void openInbox() => _sendAndForget('openInbox');
-
-  void closeInbox() => _sendAndForget('closeInbox');
-
-  void setInboxTheme(KiroraInboxTheme? theme) => _sendAndForget('setInboxTheme', {'theme': inboxThemeToWire(theme)});
-
-  Future<List<KiroraInboxMessage>> getInboxMessages() =>
-      _sendOrFallback('getInboxMessages', null, const [], (a) => inboxMessagesFromWire(a, _logDebug));
-
-  Future<void> fetchNextInboxPage() => _sendOrThrow('fetchNextInboxPage', null);
-
-  Future<void> markInboxMessageRead(String messageId, bool read) =>
-      _sendOrThrow('markInboxMessageRead', {'messageId': messageId, 'read': read});
-
-  Future<void> markAllInboxMessagesRead() => _sendOrThrow('markAllInboxMessagesRead', null);
-
-  Future<void> deleteInboxMessage(String messageId) => _sendOrThrow('deleteInboxMessage', {'messageId': messageId});
-
-  void openInboxMessage(String messageId, KiroraInboxButtonType? button) =>
-      _sendAndForget('openInboxMessage', {'messageId': messageId, 'button': button?.name});
 
   static Map<Object?, Object?> _mapOrEmpty(Object? arguments) => arguments is Map ? arguments : const {};
 
@@ -320,9 +247,9 @@ class NativeBackend {
 
   Stream<NotificationData> get onNotificationReceived => _notificationsReceived.stream;
 
-  Future<void> identify([String? token]) => _sendOrThrow('identify', {'token': token});
+  Future<void> identify([String? token]) => sendOrThrow('identify', {'token': token});
 
-  Future<void> setPushConsent(bool granted) => _sendOrThrow('setPushConsent', {'granted': granted});
+  Future<void> setPushConsent(bool granted) => sendOrThrow('setPushConsent', {'granted': granted});
 
   /// Sends [method] in call order, behind setup and any call still waiting for it, unless this
   /// instance has been stopped (replaced or destroyed): the one native client is then someone
@@ -350,8 +277,8 @@ class NativeBackend {
     return _channel.invokeMethod<T>(method, arguments);
   }
 
-  /// A call that never fails: [fallback] when nothing was sent, there is no native SDK, or it failed.
-  Future<R> _sendOrFallback<R>(String method, Object? arguments, R fallback, [R Function(Object? answer)? read]) async {
+  @override
+  Future<R> sendOrFallback<R>(String method, Object? arguments, R fallback, [R Function(Object? answer)? read]) async {
     try {
       final answer = await _send<Object?>(method, arguments);
       return read == null ? fallback : read(answer);
@@ -360,15 +287,13 @@ class NativeBackend {
     } on MissingPluginException {
       return fallback;
     } catch (e) {
-      _logDebug('$method failed: ${_kindOf(e)}');
+      logDebug('$method failed: ${_kindOf(e)}');
       return fallback;
     }
   }
 
-  /// A call whose failure the app hears: the native SDK's error as [UserTokenError],
-  /// [KiroraApiError] or [KiroraError] (a setup problem, or an instance that was destroyed or
-  /// replaced, whose call would otherwise look done). Where there is no native SDK it does nothing.
-  Future<void> _sendOrThrow(String method, Object? arguments) async {
+  @override
+  Future<void> sendOrThrow(String method, Object? arguments) async {
     try {
       await _send<void>(method, arguments, true);
     } on _NotSent {
@@ -398,20 +323,21 @@ class NativeBackend {
     );
   }
 
-  Future<void> _sendAndForget(String method, [Object? arguments]) => _sendOrFallback<void>(method, arguments, null);
+  @override
+  Future<void> sendAndForget(String method, [Object? arguments]) => sendOrFallback<void>(method, arguments, null);
 
-  /// [_sendAndForget] for a call [build] makes once setup has answered, in call order; null sends nothing.
-  void _sendAfterSetup(String method, MethodCall? Function() build) => _sendAndForget(method, _DeferredCall(build));
+  /// [sendAndForget] for a call [build] makes once setup has answered, in call order; null sends nothing.
+  void _sendAfterSetup(String method, MethodCall? Function() build) => sendAndForget(method, _DeferredCall(build));
 
   /// Sent whatever this instance is waiting for, and also once it's replaced. Never fails.
   void _sendNow(String method, [Object? arguments]) {
     _channel.invokeMethod<void>(method, arguments).catchError((Object e) {
-      if (e is! MissingPluginException) _logDebug('$method failed: ${_kindOf(e)}');
+      if (e is! MissingPluginException) logDebug('$method failed: ${_kindOf(e)}');
     });
   }
 
   /// Never fails.
-  Future<void> logout() => _sendAndForget('logout');
+  Future<void> logout() => sendAndForget('logout');
 
   /// Never throws.
   void track(String name, [Map<String, Object?>? properties]) {
@@ -432,7 +358,7 @@ class NativeBackend {
   void _forward(PendingEvent event) {
     if (_trackingConsent == true) {
       final call = _releasedCall(event);
-      if (call != null) _sendAndForget(call.method, call.arguments);
+      if (call != null) sendAndForget(call.method, call.arguments);
     } else {
       _sendAfterSetup('track', () => _storedConsent == true ? _releasedCall(event) : null);
     }
@@ -468,14 +394,14 @@ class NativeBackend {
     _sendNow('setTrackingConsent', {'granted': choice});
   }
 
-  Future<PushPermission> requestPushPermission() => _sendOrFallback(
+  Future<PushPermission> requestPushPermission() => sendOrFallback(
         'requestPushPermission',
         null,
         PushPermission.unsupported,
         (a) => _named(PushPermission.values, a, PushPermission.unsupported),
       );
 
-  Future<PushStatus> getPushStatus() => _sendOrFallback(
+  Future<PushStatus> getPushStatus() => sendOrFallback(
         'getPushStatus',
         null,
         PushStatus.unsupported,
@@ -484,17 +410,17 @@ class NativeBackend {
 
   T _named<T extends Enum>(List<T> values, Object? name, T fallback) {
     final value = values.where((v) => v.name == name).firstOrNull;
-    if (value == null) _logDebug('Unknown answer "$name": taken as ${fallback.name}');
+    if (value == null) logDebug('Unknown answer "$name": taken as ${fallback.name}');
     return value ?? fallback;
   }
 
   /// Never fails: the native SDK logs its own errors.
-  Future<void> setPushEnabled(bool enabled) => _sendAndForget('setPushEnabled', {'enabled': enabled});
+  Future<void> setPushEnabled(bool enabled) => sendAndForget('setPushEnabled', {'enabled': enabled});
 
-  Future<void> flush() => _sendAndForget('flush');
+  Future<void> flush() => sendAndForget('flush');
 
   Future<KiroraState> getState() async {
-    final state = await _sendOrFallback<Map<Object?, Object?>>('getState', null, const {}, (a) => a is Map ? a : const {});
+    final state = await sendOrFallback<Map<Object?, Object?>>('getState', null, const {}, (a) => a is Map ? a : const {});
     return KiroraState(
       isInitialized: state['isInitialized'] == true,
       isIdentified: state['isIdentified'] == true,
@@ -532,10 +458,7 @@ class NativeBackend {
     _channel.setMethodCallHandler(null);
     _notificationClicks.close();
     _notificationsReceived.close();
-    _inAppEvents.close();
-    _inboxChanges.close();
-    // One user's messages: a listener added from here on must not hear them.
-    _lastInbox = null;
+    inApp.close();
   }
 }
 

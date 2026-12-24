@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
@@ -8,12 +9,19 @@ import 'package:flutter/widgets.dart';
 /// Tells the native SDK where each `KiroraElement` is, so a tooltip can point at it. A widget isn't
 /// a native view: the plugin keeps an invisible one over each, and this moves or hides it after
 /// every frame that changed something. On a channel of its own: elements outlive a Kirora instance.
-class ElementRegistry {
+class ElementRegistry with WidgetsBindingObserver {
   ElementRegistry._() {
     _channel.setMethodCallHandler((call) async {
-      if (call.method != 'scrollToElement') throw MissingPluginException();
-      final id = call.arguments;
-      return id is String && await scrollTo(id);
+      switch (call.method) {
+        case 'scrollToElement':
+          final id = call.arguments;
+          return id is String && await scrollTo(id);
+        case 'sendAgain':
+          _sendAllAgain();
+          return null;
+        default:
+          throw MissingPluginException();
+      }
     });
     // A hot restart forgets the elements here, but not in the plugin.
     _send('reset');
@@ -23,7 +31,10 @@ class ElementRegistry {
   static ElementRegistry get instance => _instance ??= ElementRegistry._();
 
   @visibleForTesting
-  static void resetForTesting() => _instance = null;
+  static void resetForTesting() {
+    _instance?._stop();
+    _instance = null;
+  }
 
   static const _channel = MethodChannel('io.kirora.flutter/elements');
 
@@ -31,10 +42,19 @@ class ElementRegistry {
   int _lastKey = 0;
   bool _syncScheduled = false;
 
+  /// Runs while an element that couldn't be placed waits to be sent again. After [_maxRetries] in a
+  /// row, it waits for the widget to move, a new element or a change to the Flutter view.
+  Timer? _retry;
+  int _retries = 0;
+  static const _retryDelay = Duration(milliseconds: 250);
+  static const _maxRetries = 20;
+
   int add(BuildContext context, String id) {
+    if (_elements.isEmpty) WidgetsBinding.instance.addObserver(this);
     final key = ++_lastKey;
     _elements[key] = _Element(context, id);
     _syncAfterNextFrame();
+    _sendUnplacedAgain();
     return key;
   }
 
@@ -43,8 +63,27 @@ class ElementRegistry {
   }
 
   void remove(int key) {
-    final element = _elements.remove(key);
-    if (element?.lastSent != null) _send('remove', {'key': key});
+    _elements.remove(key);
+    _send('remove', {'key': key});
+    if (_elements.isEmpty) _stop();
+  }
+
+  void _stop() {
+    WidgetsBinding.instance.removeObserver(this);
+    _retry?.cancel();
+    _retry = null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The Flutter view may be on a new screen, without the plugin's views.
+    if (state == AppLifecycleState.resumed) _sendAllAgain();
+  }
+
+  @override
+  void didChangeMetrics() {
+    // The Flutter view may have just been added: what couldn't be placed can be now.
+    _sendUnplacedAgain();
   }
 
   /// After each frame that is drawn anyway: never asks for one.
@@ -62,31 +101,69 @@ class ElementRegistry {
   Future<void> sync() async {
     final sends = <Future<void>>[];
     for (final MapEntry(:key, value: element) in _elements.entries) {
-      final current = (element.id, element.visibleRect());
-      if (current == element.lastSent) continue;
-      element.lastSent = current;
-      final rect = current.$2;
-      sends.add(
-        _send('set', {
-          'key': key,
-          'id': element.id,
-          'visible': rect != null,
-          'x': rect?.left,
-          'y': rect?.top,
-          'width': rect?.width,
-          'height': rect?.height,
-        }),
-      );
+      final position = element.position;
+      if (position == element.lastSent) continue;
+      element.lastSent = position;
+      sends.add(_place(key, element, position));
     }
     await Future.wait(sends);
+  }
+
+  Future<void> _place(int key, _Element element, _Position position) async {
+    final (id, inFront, rect) = position;
+    // Removed while its page is covered or its tab is hidden: a tour then waits for it, and asks for
+    // the scroll once it's back.
+    final placed = !inFront
+        ? await _send('remove', {'key': key})
+        : await _send('set', {
+            'key': key,
+            'id': id,
+            'visible': rect != null,
+            'x': rect?.left,
+            'y': rect?.top,
+            'width': rect?.width,
+            'height': rect?.height,
+          });
+    // Removed or sent again since: that answer counts, not this one.
+    if (_elements[key] != element || element.lastSent != position) return;
+    element.isUnplaced = !placed;
+    if (placed) {
+      _retries = 0;
+    } else if (_retry == null && _retries < _maxRetries) {
+      _retries++;
+      _retry = Timer(_retryDelay, () {
+        _retry = null;
+        _sendAgain((e) => e.isUnplaced);
+      });
+    }
+  }
+
+  void _sendUnplacedAgain() {
+    _retries = 0;
+    _sendAgain((e) => e.isUnplaced);
+  }
+
+  void _sendAllAgain() {
+    _retries = 0;
+    _sendAgain((_) => true);
+  }
+
+  /// Sends the elements [which] picks after the next frame, moved or not.
+  void _sendAgain(bool Function(_Element element) which) {
+    final elements = _elements.values.where(which).toList();
+    if (elements.isEmpty) return;
+    for (final element in elements) {
+      element.lastSent = null;
+    }
+    SchedulerBinding.instance.scheduleFrame();
   }
 
   /// Scrolls the element into view, for a tour that moves on to it. The plugin's view is in its
   /// new place before this answers, as the native SDK looks there next.
   Future<bool> scrollTo(String id) async {
-    final matches = _elements.values.where((e) => e.id == id && e.context.mounted).toList();
-    if (matches.isEmpty) return false;
-    final element = matches.where((e) => e.isOnCurrentRoute).firstOrNull ?? matches.first;
+    // Not on a covered page or in a hidden tab: it would scroll unseen, or once the user is back.
+    final element = _elements.values.where((e) => e.id == id && e.isInFront).firstOrNull;
+    if (element == null) return false;
     if (element.visibleRect() == null) {
       // Android's "remove animations" is the first of these, and iOS's Reduce Motion the second.
       final reduceMotion =
@@ -104,21 +181,39 @@ class ElementRegistry {
     return element.context.mounted && element.visibleRect() != null;
   }
 
-  static Future<void> _send(String method, [Object? arguments]) async {
+  /// False when it failed, or the plugin has no Flutter view to put its own in yet.
+  static Future<bool> _send(String method, [Object? arguments]) async {
     try {
-      await _channel.invokeMethod<void>(method, arguments);
+      return await _channel.invokeMethod<Object?>(method, arguments) != false;
+    } on MissingPluginException {
+      return true; // no native SDK here (web, desktop, a test): there's nothing to point at
     } catch (_) {
-      // No native SDK here (web, desktop, a test): there's nothing to point at.
+      return false;
     }
   }
 }
+
+/// An element's ID, whether its page and tab are in front, and the part of it on screen.
+typedef _Position = (String, bool, Rect?);
 
 class _Element {
   _Element(this.context, this.id);
 
   final BuildContext context;
   String id;
-  (String, Rect?)? lastSent;
+
+  /// Null when it must be sent, moved or not.
+  _Position? lastSent;
+
+  /// The plugin couldn't place it when last sent.
+  bool isUnplaced = false;
+
+  _Position get position {
+    final inFront = isInFront;
+    return (id, inFront, inFront ? drawnRect(context) : null);
+  }
+
+  bool get isInFront => context.mounted && isOnCurrentRoute && Visibility.of(context);
 
   /// Its own route, and each one around it: a page opened on the root navigator covers a tab's
   /// navigator, whose own route is still current.
@@ -143,10 +238,7 @@ class _Element {
 
   /// The part on screen, in the Flutter view's logical pixels. Null when there is none: scrolled
   /// away, in a hidden tab, or under another route.
-  Rect? visibleRect() {
-    if (!context.mounted || !isOnCurrentRoute) return null;
-    return drawnRect(context);
-  }
+  Rect? visibleRect() => position.$3;
 }
 
 /// The part of [context]'s widget that is on screen, in the view's logical pixels: not what is

@@ -16,6 +16,7 @@ void main() {
   late List<MethodCall> calls;
   late List<MethodCall> marks;
   late Object? Function(MethodCall) answer;
+  late Object? Function(MethodCall) markAnswer;
 
   setUp(() {
     Kirora.resetForTesting();
@@ -23,13 +24,14 @@ void main() {
     calls = [];
     marks = [];
     answer = (_) => null;
+    markAnswer = (_) => null;
     messenger.setMockMethodCallHandler(sdk, (c) async {
       calls.add(c);
       return answer(c);
     });
     messenger.setMockMethodCallHandler(elements, (c) async {
       marks.add(c);
-      return null;
+      return markAnswer(c);
     });
   });
   tearDown(() {
@@ -262,13 +264,83 @@ void main() {
 
     nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
     await tester.pumpAndSettle();
-    expect(lastMark()['visible'], false);
+    expect(marks.last.method, 'remove');
     nav.currentState!.pop();
     await tester.pumpAndSettle();
     expect(lastMark()['visible'], true);
     await tester.pumpWidget(const SizedBox());
     expect(marks.last.method, 'remove');
   }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  const still = Align(
+    alignment: Alignment.topLeft,
+    child: KiroraElement(elementId: 'export', child: SizedBox(width: 80, height: 40)),
+  );
+  int sets() => marks.where((m) => m.method == 'set').length;
+
+  for (final (reason, fail) in [
+    ('there is no native view yet', (MethodCall _) => false),
+    ('the update failed', (MethodCall _) => throw PlatformException(code: 'error')),
+  ]) {
+    testWidgets('an element that has not moved is sent again when $reason', (tester) async {
+      markAnswer = (c) => c.method == 'set' ? fail(c) : null;
+      await tester.pumpWidget(still);
+      final first = lastMark();
+      expect(sets(), 1);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(sets(), 2);
+      markAnswer = (c) => c.method == 'set' ? true : null;
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(sets(), 3);
+      expect(lastMark(), first);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(sets(), 3, reason: 'it was placed');
+    }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  }
+
+  testWidgets('an element that is never placed does not keep the app drawing', (tester) async {
+    markAnswer = (c) => c.method == 'set' ? false : null;
+    await tester.pumpWidget(still);
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(tester.binding.hasScheduledFrame, false);
+    final before = sets();
+    expect(before, 21);
+    for (var i = 0; i < 10; i++) {
+      tester.binding.scheduleFrame();
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(sets(), before, reason: 'an app that keeps drawing does not send it on every frame');
+    tester.binding.handleMetricsChanged();
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(sets(), before + 4, reason: 'the Flutter view may be new, so it is tried again');
+    await tester.pumpWidget(const SizedBox());
+    expect(marks.last.method, 'remove');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('elements are sent again when the app comes back, and when the plugin asks', (tester) async {
+    await tester.pumpWidget(still);
+    expect(sets(), 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(sets(), 2);
+    await native(elements, 'sendAgain');
+    await tester.pump();
+    expect(sets(), 3);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('without the native SDK an element is not sent again', (tester) async {
+    messenger.setMockMethodCallHandler(elements, null);
+    await tester.pumpWidget(still);
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.binding.hasScheduledFrame, false);
+    // A timer still waiting would fail this test, as it would an app's own.
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('a tour scrolls without animation when the user has turned animations off', (tester) async {
     final scroll = ScrollController();
@@ -291,6 +363,48 @@ void main() {
     expect(await scrolled, true);
   }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
+  testWidgets('a tour does not scroll a page that is covered', (tester) async {
+    final nav = GlobalKey<NavigatorState>();
+    final scroll = ScrollController();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: nav,
+      home: SingleChildScrollView(
+        controller: scroll,
+        child: const Column(children: [
+          SizedBox(height: 3000),
+          KiroraElement(elementId: 'export', child: SizedBox(width: 80, height: 40)),
+        ]),
+      ),
+    ));
+    nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+    await tester.pumpAndSettle();
+    expect(await native(elements, 'scrollToElement', 'export'), false);
+    nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 0);
+    expect(lastMark(), containsPair('visible', false));
+    expect(marks.last.method, 'set', reason: 'there again, for the tour to ask for');
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('a tour does not scroll a hidden tab', (tester) async {
+    final scroll = ScrollController();
+    await tester.pumpWidget(MaterialApp(
+      home: IndexedStack(children: [
+        const SizedBox(),
+        SingleChildScrollView(
+          controller: scroll,
+          child: const Column(children: [
+            SizedBox(height: 3000),
+            KiroraElement(elementId: 'export', child: SizedBox(width: 80, height: 40)),
+          ]),
+        ),
+      ]),
+    ));
+    expect(await native(elements, 'scrollToElement', 'export'), false);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('an element in a nested navigator hides under a page on the root one', (tester) async {
     final root = GlobalKey<NavigatorState>();
     var builds = 0;
@@ -310,7 +424,7 @@ void main() {
     expect(lastMark()['visible'], true);
     root.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
     await tester.pumpAndSettle();
-    expect(lastMark()['visible'], false);
+    expect(marks.last.method, 'remove');
     root.currentState!.pop();
     await tester.pumpAndSettle();
     expect(lastMark()['visible'], true);
@@ -342,9 +456,11 @@ void main() {
           ]),
         );
     await tester.pumpWidget(tabs(0));
-    expect(lastMark()['visible'], false);
+    expect(sets(), 0);
     await tester.pumpWidget(tabs(1));
     expect(lastMark()['visible'], true);
+    await tester.pumpWidget(tabs(0));
+    expect(marks.last.method, 'remove');
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('a placement takes the height its message has', (tester) async {
@@ -388,6 +504,32 @@ void main() {
     expect(drawn, [false, true, false]);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('on Android a placement is told again when hiding it failed', (tester) async {
+    final created = mockNativeViews().created;
+    final drawn = <Object?>[];
+    Widget tabs(int index) => MaterialApp(
+          home: IndexedStack(index: index, children: const [
+            Column(children: [KiroraPlacement(placementId: 'home')]),
+            SizedBox(),
+          ]),
+        );
+    await tester.pumpWidget(tabs(0));
+    await tester.pumpAndSettle();
+    messenger.setMockMethodCallHandler(MethodChannel('io.kirora.flutter/placement_${created.single}'), (c) async {
+      if (c.method != 'drawn') return null;
+      drawn.add(c.arguments);
+      if (drawn.length == 1) throw PlatformException(code: 'error');
+      return null;
+    });
+    await tester.pumpWidget(tabs(1));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      tester.binding.scheduleFrame();
+      await tester.pump();
+    }
+    expect(drawn, [false, false]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('on Android a placement in a hidden tab hides', (tester) async {
     final drawn = mockNativeViews().drawn;
     Widget tabs(int index) => MaterialApp(
@@ -420,8 +562,19 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('a placement ID Kirora would refuse draws nothing', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: KiroraPlacement(placementId: 'home top')));
-    expect(find.byType(UiKitView), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  for (final (level, logged) in [(null, true), (LogLevel.error, true), (LogLevel.none, false)]) {
+    testWidgets('a placement ID Kirora would refuse draws nothing, log level ${level?.name}', (tester) async {
+      final logs = <String?>[];
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logs.add(message);
+      try {
+        if (level != null) Kirora(KiroraOptions(clientKey: 'k', logLevel: level), channel: sdk);
+        await tester.pumpWidget(const MaterialApp(home: KiroraPlacement(placementId: 'home top')));
+      } finally {
+        debugPrint = print;
+      }
+      expect(find.byType(UiKitView), findsNothing);
+      expect(logs.where((l) => l!.contains('is not a placement ID')), hasLength(logged ? 1 : 0));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
 }

@@ -11,13 +11,7 @@ import android.util.Log
 import com.kirora.androidsdk.Kirora
 import com.kirora.androidsdk.KiroraInternalApi
 import com.kirora.androidsdk.model.AuthFailureReason
-import com.kirora.androidsdk.model.KiroraInAppAction
-import com.kirora.androidsdk.model.KiroraInAppEvent
 import com.kirora.androidsdk.model.KiroraInAppOptions
-import com.kirora.androidsdk.model.KiroraInboxButtonType
-import com.kirora.androidsdk.model.KiroraInboxMessage
-import com.kirora.androidsdk.model.KiroraInboxState
-import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraPushOptions
 import com.kirora.androidsdk.model.LogLevel
@@ -60,8 +54,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isListeningForClicks = false
     private var isListeningForReceived = false
-    private var isListeningForInApp = false
-    private var isListeningForInbox = false
+    private val inApp = InAppCalls(this)
     private var elements: ElementMarkers? = null
 
     /** This engine set Kirora up, and has a client to end when it goes. */
@@ -74,26 +67,6 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private val ownsCallbacks get() = owner === this
     private val clickListener: (Map<String, String>) -> Unit = { data -> invokeDart("notificationClicked", data) }
     private val receivedListener: (Map<String, String>) -> Unit = { data -> invokeDart("notificationReceived", data) }
-
-    private val inAppListener: (KiroraInAppEvent) -> Unit = { event ->
-        invokeDart(
-            "inAppEvent",
-            mapOf(
-                "type" to event.type.name.lowercase(),
-                "messageId" to event.messageId,
-                "dispatchId" to event.dispatchId,
-                "componentId" to event.componentId,
-                "reason" to event.reason,
-                "extras" to event.extras
-            )
-        )
-    }
-    private val inboxListener: (KiroraInboxState) -> Unit = { state ->
-        invokeDart(
-            "inboxChanged",
-            mapOf("unreadCount" to state.unreadCount, "messages" to state.messages.map(::toWire), "hasMore" to state.hasMore)
-        )
-    }
 
     // Results and channel calls must happen on the main thread; the SDK's own calls are main-safe.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -135,15 +108,12 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         kirora?.let { client ->
             if (isListeningForClicks) client.removeNotificationClickListener(clickListener)
             if (isListeningForReceived) client.removeForegroundNotificationListener(receivedListener)
-            if (isListeningForInApp) client.removeInAppListener(inAppListener)
-            if (isListeningForInbox) client.removeInboxListener(inboxListener)
+            inApp.removeListeners(client)
             client.destroy()
         }
         kirora = null
         isListeningForClicks = false
         isListeningForReceived = false
-        isListeningForInApp = false
-        isListeningForInbox = false
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
@@ -211,36 +181,6 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     if (received) kirora.addForegroundNotificationListener(receivedListener) else kirora.removeForegroundNotificationListener(receivedListener)
                 }
             }
-            "setInAppEvents" -> fireAndForget(result) { kirora ->
-                val events = call.argument<Boolean>("events") == true
-                val inbox = call.argument<Boolean>("inbox") == true
-                if (events != isListeningForInApp) {
-                    isListeningForInApp = events
-                    if (events) kirora.addInAppListener(inAppListener) else kirora.removeInAppListener(inAppListener)
-                }
-                if (inbox != isListeningForInbox) {
-                    isListeningForInbox = inbox
-                    // Attaching tells Dart the inbox as it is now.
-                    if (inbox) kirora.addInboxListener(inboxListener) else kirora.removeInboxListener(inboxListener)
-                }
-            }
-            "pauseInApp" -> fireAndForget(result) { it.pauseInApp() }
-            "resumeInApp" -> fireAndForget(result) { it.resumeInApp() }
-            "showMessage" -> answerOrFail(result) { it.showMessage(call.argument<String>("campaignId") ?: "") }
-            "openInbox" -> fireAndForget(result) { it.openInbox() }
-            "closeInbox" -> fireAndForget(result) { it.closeInbox() }
-            "setInboxTheme" -> fireAndForget(result) { it.setInboxTheme(inboxThemeFromWire(call.argument<Any>("theme"))) }
-            "getInboxMessages" -> withKirora(result) { result.success(it.getInboxMessages().map(::toWire)) }
-            "fetchNextInboxPage" -> answerOrFail(result) { it.fetchNextInboxPage() }
-            "markInboxMessageRead" -> answerOrFail(result) {
-                it.markInboxMessageRead(call.argument<String>("messageId") ?: "", call.argument<Boolean>("read") != false)
-            }
-            "markAllInboxMessagesRead" -> answerOrFail(result) { it.markAllInboxMessagesRead() }
-            "deleteInboxMessage" -> answerOrFail(result) { it.deleteInboxMessage(call.argument<String>("messageId") ?: "") }
-            "openInboxMessage" -> fireAndForget(result) { kirora ->
-                val button = call.argument<String>("button")?.let { name -> KiroraInboxButtonType.entries.find { it.name.equals(name, true) } }
-                kirora.openInboxMessage(call.argument<String>("messageId") ?: "", button)
-            }
             "onNewPushToken" -> {
                 // Kept even with no client (a refused setup): it's registered once one signs a user in.
                 val token = call.argument<String>("token")
@@ -279,7 +219,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     )
                 )
             }
-            else -> result.notImplemented()
+            else -> if (!inApp.handle(call, result)) result.notImplemented()
         }
     }
 
@@ -360,9 +300,9 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     ),
                     allowCustomHtml = call.argument<Boolean>("allowCustomHtml") == true,
                     // Only when the app has one: with a handler, the SDK counts the action as done.
-                    handleInAppAction = if (call.argument<Boolean>("hasInAppActionHandler") == true) ::sendInAppAction else null,
+                    handleInAppAction = if (call.argument<Boolean>("hasInAppActionHandler") == true) inApp::sendAction else null,
                     linkSchemes = call.argument<List<String>>("linkSchemes").orEmpty().toSet(),
-                    inboxTheme = inboxThemeFromWire(call.argument<Any>("inboxTheme"))
+                    inboxTheme = inApp.themeFromWire(call.argument<Any>("inboxTheme"))
                 )
             )
             // Whether tracking is allowed now, so Dart's beforeSend never sees an event it isn't.
@@ -385,41 +325,6 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             // owns them, so its teardown detaches them.
             result.error("CONFIGURE_ERROR", e.reason, null)
         }
-    }
-
-    private fun sendInAppAction(action: KiroraInAppAction) = invokeDart(
-        "inAppAction",
-        mapOf("action" to action.action, "value" to action.value, "messageId" to action.messageId, "dispatchId" to action.dispatchId)
-    )
-
-    private fun toWire(message: KiroraInboxMessage): Map<String, Any?> = mapOf(
-        "messageId" to message.messageId,
-        "dispatchId" to message.dispatchId,
-        "title" to message.title,
-        "body" to message.body,
-        "iconUrl" to message.iconUrl,
-        "imageUrl" to message.imageUrl,
-        "actionUrl" to message.actionUrl,
-        "buttons" to message.buttons.map { mapOf("title" to it.title, "url" to it.url) },
-        "sentAt" to message.sentAt,
-        "read" to message.read,
-        "deletable" to message.deletable
-    )
-
-    /** Dart's `KiroraInboxTheme`. The SDK checks the values and logs any it leaves out. */
-    private fun inboxThemeFromWire(value: Any?): KiroraInboxTheme? {
-        val theme = value as? Map<*, *> ?: return null
-        val builder = KiroraInboxTheme.Builder()
-            .fontFamily(theme["fontFamily"] as? String)
-            .baseFontSize((theme["baseFontSize"] as? Number)?.toInt())
-            .borderRadius((theme["borderRadius"] as? Number)?.toInt())
-            .shadow(KiroraInboxTheme.Shadow.entries.find { it.name.equals(theme["shadow"] as? String, true) })
-            .mode(KiroraInboxTheme.Mode.entries.find { it.name.equals(theme["mode"] as? String, true) } ?: KiroraInboxTheme.Mode.SYSTEM)
-        (theme["colors"] as? Map<*, *>)?.forEach { (name, color) ->
-            val modes = color as? Map<*, *> ?: return@forEach
-            builder.color(name.toString(), modes["light"].toString(), modes["dark"].toString())
-        }
-        return builder.build()
     }
 
     private fun pushOptions(call: MethodCall): KiroraPushOptions {
@@ -467,7 +372,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
 
     /** Tells Dart about a tap or a push (events can come from any thread). */
-    private fun invokeDart(method: String, data: Map<String, Any?>) {
+    internal fun invokeDart(method: String, data: Map<String, Any?>) {
         mainHandler.post {
             try {
                 channel.invokeMethod(method, data)
@@ -497,7 +402,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
     }
 
-    private fun withKirora(result: Result, block: suspend (Kirora) -> Unit) {
+    internal fun withKirora(result: Result, block: suspend (Kirora) -> Unit) {
         val kirora = kirora
         if (kirora == null) {
             result.error("NOT_CONFIGURED", "Kirora was not set up", null)
@@ -529,7 +434,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
      * A call whose failure the app hears: answers null once [block] returns, or the SDK's error as
      * Dart's UserTokenError, KiroraApiError or KiroraError (setup and network problems).
      */
-    private fun answerOrFail(result: Result, block: suspend (Kirora) -> Unit) = withKirora(result) { kirora ->
+    internal fun answerOrFail(result: Result, block: suspend (Kirora) -> Unit) = withKirora(result) { kirora ->
         try {
             block(kirora)
             result.success(null)
@@ -548,7 +453,7 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
     }
 
-    private fun fireAndForget(result: Result, block: (Kirora) -> Unit) {
+    internal fun fireAndForget(result: Result, block: (Kirora) -> Unit) {
         try {
             kirora?.let(block)
         } catch (e: Throwable) {

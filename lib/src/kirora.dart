@@ -113,50 +113,50 @@ class Kirora {
 
   /// Holds back new in-app messages, on a checkout screen, say. One already on screen stays, and the
   /// inbox works as usual.
-  void pauseInApp() => _backend.pauseInApp();
+  void pauseInApp() => _backend.inApp.pauseInApp();
 
   /// Ends [pauseInApp]: a message that is ready shows.
-  void resumeInApp() => _backend.resumeInApp();
+  void resumeInApp() => _backend.inApp.resumeInApp();
 
   /// Shows a campaign's message now, on any screen. The campaign must be set to show on demand.
   /// Throws [KiroraApiError] (404) for any other.
-  Future<void> showMessage(String campaignId) => _backend.showMessage(campaignId);
+  Future<void> showMessage(String campaignId) => _backend.inApp.showMessage(campaignId);
 
   /// What happens to in-app messages: shown, clicked, dismissed, failed.
-  Stream<KiroraInAppEvent> get onInAppEvent => _backend.onInAppEvent;
+  Stream<KiroraInAppEvent> get onInAppEvent => _backend.inApp.onInAppEvent;
 
   /// Opens Kirora's inbox panel, for a button of your own.
-  void openInbox() => _backend.openInbox();
+  void openInbox() => _backend.inApp.openInbox();
 
-  void closeInbox() => _backend.closeInbox();
+  void closeInbox() => _backend.inApp.closeInbox();
 
   /// Replaces `KiroraOptions.inboxTheme`, for an app with its own dark mode switch. Null goes back
   /// to the workspace's theme.
-  void setInboxTheme(KiroraInboxTheme? theme) => _backend.setInboxTheme(theme);
+  void setInboxTheme(KiroraInboxTheme? theme) => _backend.inApp.setInboxTheme(theme);
 
   /// The inbox now, to each new listener, and then every change: for an unread count or a list of
   /// your own.
-  Stream<KiroraInboxState> get onInboxChange => _backend.onInboxChange;
+  Stream<KiroraInboxState> get onInboxChange => _backend.inApp.onInboxChange;
 
   /// The inbox messages loaded so far, newest first.
-  Future<List<KiroraInboxMessage>> getInboxMessages() => _backend.getInboxMessages();
+  Future<List<KiroraInboxMessage>> getInboxMessages() => _backend.inApp.getInboxMessages();
 
   /// Loads the next older messages; [onInboxChange] hears them. Does nothing when there are none.
-  Future<void> fetchNextInboxPage() => _backend.fetchNextInboxPage();
+  Future<void> fetchNextInboxPage() => _backend.inApp.fetchNextInboxPage();
 
   /// Marks a message read or unread on all of the user's devices.
   Future<void> markInboxMessageRead(String messageId, {bool read = true}) =>
-      _backend.markInboxMessageRead(messageId, read);
+      _backend.inApp.markInboxMessageRead(messageId, read);
 
-  Future<void> markAllInboxMessagesRead() => _backend.markAllInboxMessagesRead();
+  Future<void> markAllInboxMessagesRead() => _backend.inApp.markAllInboxMessagesRead();
 
   /// Deletes a message on all of the user's devices. Refused unless it is `deletable`.
-  Future<void> deleteInboxMessage(String messageId) => _backend.deleteInboxMessage(messageId);
+  Future<void> deleteInboxMessage(String messageId) => _backend.inApp.deleteInboxMessage(messageId);
 
   /// Opens the message's link, or its [button]'s, marks it read and reports the click: call it when
   /// the user taps a message in a list of your own.
   void openInboxMessage(String messageId, {KiroraInboxButtonType? button}) =>
-      _backend.openInboxMessage(messageId, button);
+      _backend.inApp.openInboxMessage(messageId, button);
 
   void _stop() => _backend.stop();
 

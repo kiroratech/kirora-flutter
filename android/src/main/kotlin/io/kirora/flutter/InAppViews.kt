@@ -33,8 +33,10 @@ internal class SdkViewFactory(private val create: (Context) -> View) : PlatformV
 internal class PlacementFactory(private val messenger: BinaryMessenger) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val channel = MethodChannel(messenger, "io.kirora.flutter/placement_$viewId")
-        val density = context.resources.displayMetrics.density
-        val container = PlacementContainer(context) { height -> channel.invokeMethod("height", (height / density).toDouble()) }
+        val container = PlacementContainer(context) { height ->
+            // Read each time: the user can change the display size while the app is open.
+            channel.invokeMethod("height", (height / context.resources.displayMetrics.density).toDouble())
+        }
         container.placement.placementId = (args as? Map<*, *>)?.get("placementId") as? String
         channel.setMethodCallHandler { call, result ->
             when (call.method) {

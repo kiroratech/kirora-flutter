@@ -38,8 +38,9 @@ final class ElementMarkers {
             let visible = args["visible"] as? Bool == true
             var marker = Marker(id: args["id"] as? String ?? "", frame: nil, view: markers[key]?.view)
             if visible { marker.frame = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height")) }
-            place(&marker)
+            let placed = place(&marker)
             markers[key] = marker
+            return result(placed)
         case "remove":
             if let key = key { Self.remove(markers.removeValue(forKey: key)?.view) }
         case "reset":
@@ -50,22 +51,26 @@ final class ElementMarkers {
         result(nil)
     }
 
-    private func place(_ marker: inout Marker) {
-        if marker.view?.superview == nil {
-            // Again on the next change, if the Flutter view isn't there yet.
-            guard let parent = registrar?.viewController?.view else { return }
-            let view = marker.view ?? UIView()
-            // Clear, not transparent: the SDK takes a view with no alpha as hidden.
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-            view.isAccessibilityElement = false
-            parent.addSubview(view)
-            marker.view = view
-        }
-        guard let view = marker.view else { return }
+    /// False when there is no Flutter view to put the marker in: Dart sends the element again.
+    private func place(_ marker: inout Marker) -> Bool {
+        guard let parent = registrar?.viewController?.view else { return false }
+        let view = marker.view ?? Self.newView()
+        marker.view = view
+        // The app may show this engine in another Flutter view by now.
+        if view.superview !== parent { parent.addSubview(view) }
         if let frame = marker.frame { view.frame = frame }
         view.isHidden = marker.frame == nil
         if view.kiroraElementId != marker.id { view.kiroraElementId = marker.id }
+        return true
+    }
+
+    private static func newView() -> UIView {
+        let view = UIView()
+        // Clear, not transparent: the SDK takes a view with no alpha as hidden.
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        return view
     }
 
     /// Asks Dart to scroll the element into view. Dart moves its marker before it answers.

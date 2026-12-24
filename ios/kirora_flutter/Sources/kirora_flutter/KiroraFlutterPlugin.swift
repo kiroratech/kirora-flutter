@@ -25,8 +25,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     private weak var registrar: FlutterPluginRegistrar?
     /// This engine has shown the app's UI.
     private var hasUi = false
-    private var inAppRegistration: KiroraListenerRegistration?
-    private var inboxRegistration: KiroraListenerRegistration?
+    private let inApp: InAppCalls
     private var elements: ElementMarkers?
 
     /// The engine that set Kirora up last: only it may change the process-wide callbacks and tap
@@ -36,6 +35,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
 
     init(channel: FlutterMethodChannel) {
         self.channel = channel
+        inApp = InAppCalls(channel: channel)
     }
 
     public static func register(with registrar: FlutterPluginRegistrar) {
@@ -69,10 +69,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     /// Destroys the client and detaches the tap listener, so taps are held for the next client
     /// instead of sent to a Dart side that no longer listens.
     private func endClient() {
-        inAppRegistration?.remove()
-        inboxRegistration?.remove()
-        inAppRegistration = nil
-        inboxRegistration = nil
+        inApp.removeListeners()
         kirora?.destroy()
         kirora = nil
         setTapListening(on: false)
@@ -105,20 +102,35 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             result(nil)
             return
         }
+        if call.method == "onNewPushToken" {
+            // The SDK reads the APNs token itself (installPushIntegration). No client needed, as on Android.
+            result(nil)
+            return
+        }
+        if call.method == "destroy" {
+            endClient()
+            // Process-wide in the SDK: without a client, a tapped push must not ask Dart. Not when a
+            // newer engine has set Kirora up since: the handlers are its own.
+            if ownsCallbacks {
+                KiroraWrapper.setDeepLinkHandler(nil)
+                KiroraWrapper.setForegroundPresentationHandler(nil)
+            }
+            result(nil)
+            return
+        }
         guard let kirora = kirora else {
             result(FlutterError(code: "NOT_CONFIGURED", message: "Kirora was not set up", details: nil))
             return
         }
-        let messageId = args["messageId"] as? String ?? ""
         switch call.method {
         case "identify":
             let token = (args["token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             // Not inside the task: it takes its place among identify(), logout() and track() now.
             let signIn = kirora.startIdentify(token)
-            answerOrFail(result) { try await signIn.value }
+            Self.answerOrFail(result) { try await signIn.value }
         case "logout":
             let signOut = kirora.startLogout()
-            answerOrFail(result) { await signOut.value }
+            Self.answerOrFail(result) { await signOut.value }
         case "track":
             let properties = Self.propertiesFromJson(args["properties"])
             if properties == nil { logError("An event's properties could not be read: tracked without them") }
@@ -133,7 +145,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         case "setPushConsent":
             // Not inside the task: it is the choice of whoever is signed in, or signing in, now.
             let consent = kirora.startSetPushConsent(args["granted"] as? Bool == true)
-            answerOrFail(result) { try await consent.value }
+            Self.answerOrFail(result) { try await consent.value }
         case "requestPushPermission":
             Task { @MainActor in result(await kirora.requestPushPermission().rawValue) }
         case "getPushStatus":
@@ -141,9 +153,9 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         case "setPushEnabled":
             // Not inside the task: the choice is saved now, and the last of several calls wins.
             let change = kirora.startSetPushEnabled(args["enabled"] as? Bool == true)
-            answerOrFail(result) { await change.value }
+            Self.answerOrFail(result) { await change.value }
         case "flush":
-            answerOrFail(result) { await kirora.flush() }
+            Self.answerOrFail(result) { await kirora.flush() }
         case "getState":
             let state = kirora.getState()
             result([
@@ -156,98 +168,19 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
                 "pushConsent": state.pushConsent,
                 "queuedEventCount": state.queuedEventCount,
             ] as [String: Any])
-        case "setInAppEvents":
-            setInAppEvents(kirora, events: args["events"] as? Bool == true, inbox: args["inbox"] as? Bool == true)
-            result(nil)
-        case "pauseInApp":
-            kirora.pauseInApp()
-            result(nil)
-        case "resumeInApp":
-            kirora.resumeInApp()
-            result(nil)
-        case "openInbox":
-            kirora.openInbox()
-            result(nil)
-        case "closeInbox":
-            kirora.closeInbox()
-            result(nil)
-        case "setInboxTheme":
-            kirora.setInboxTheme(Self.inboxThemeFromWire(args["theme"]))
-            result(nil)
-        case "getInboxMessages":
-            result(kirora.getInboxMessages().map(Self.toWire))
-        case "openInboxMessage":
-            kirora.openInboxMessage(messageId, button: (args["button"] as? String).flatMap(KiroraInboxButtonType.init(rawValue:)))
-            result(nil)
-        case "showMessage":
-            let campaignId = args["campaignId"] as? String ?? ""
-            answerOrFail(result) { try await kirora.showMessage(campaignId) }
-        case "fetchNextInboxPage":
-            answerOrFail(result) { try await kirora.fetchNextInboxPage() }
-        case "markInboxMessageRead":
-            let read = args["read"] as? Bool != false
-            answerOrFail(result) { try await kirora.markInboxMessageRead(messageId, read: read) }
-        case "markAllInboxMessagesRead":
-            answerOrFail(result) { try await kirora.markAllInboxMessagesRead() }
-        case "deleteInboxMessage":
-            answerOrFail(result) { try await kirora.deleteInboxMessage(messageId) }
-        case "onNewPushToken":
-            // The SDK reads the APNs token itself (installPushIntegration).
-            result(nil)
-        case "destroy":
-            endClient()
-            // Process-wide in the SDK: without a client, a tapped push must not ask Dart. Not when a
-            // newer engine has set Kirora up since: the handlers are its own.
-            if ownsCallbacks {
-                KiroraWrapper.setDeepLinkHandler(nil)
-                KiroraWrapper.setForegroundPresentationHandler(nil)
-            }
-            result(nil)
         default:
-            result(FlutterMethodNotImplemented)
+            if !inApp.handle(call.method, args, kirora, result) { result(FlutterMethodNotImplemented) }
         }
     }
 
     /// A call whose failure the app hears.
-    private func answerOrFail(_ result: @escaping FlutterResult, _ body: @escaping @MainActor () async throws -> Void) {
+    static func answerOrFail(_ result: @escaping FlutterResult, _ body: @escaping @MainActor () async throws -> Void) {
         Task { @MainActor in
             do {
                 try await body()
                 result(nil)
             } catch {
-                result(Self.flutterError(error))
-            }
-        }
-    }
-
-    private func setInAppEvents(_ kirora: Kirora, events: Bool, inbox: Bool) {
-        let channel = self.channel
-        if !events {
-            inAppRegistration?.remove()
-            inAppRegistration = nil
-        } else if inAppRegistration == nil {
-            inAppRegistration = kirora.addInAppListener { event in
-                channel.invokeMethod("inAppEvent", arguments: [
-                    "type": event.kind.rawValue,
-                    "messageId": event.messageId,
-                    "dispatchId": event.dispatchId,
-                    "componentId": KiroraFlutterPlugin.orNull(event.componentId),
-                    "reason": KiroraFlutterPlugin.orNull(event.reason),
-                    "extras": event.extras,
-                ] as [String: Any])
-            }
-        }
-        if !inbox {
-            inboxRegistration?.remove()
-            inboxRegistration = nil
-        } else if inboxRegistration == nil {
-            // Attaching tells Dart the inbox as it is now.
-            inboxRegistration = kirora.addInboxListener { change in
-                channel.invokeMethod("inboxChanged", arguments: [
-                    "unreadCount": change.unreadCount,
-                    "messages": change.messages.map(KiroraFlutterPlugin.toWire),
-                    "hasMore": change.hasMore,
-                ] as [String: Any])
+                result(flutterError(error))
             }
         }
     }
@@ -297,18 +230,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         }
 
         // Only when the app has one: with a handler, the SDK counts the action as done.
-        var handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)?
-        if args["hasInAppActionHandler"] as? Bool == true {
-            let channel = self.channel
-            handleInAppAction = { action in
-                channel.invokeMethod("inAppAction", arguments: [
-                    "action": action.action,
-                    "value": KiroraFlutterPlugin.orNull(action.value),
-                    "messageId": action.messageId,
-                    "dispatchId": action.dispatchId,
-                ] as [String: Any])
-            }
-        }
+        let handleInAppAction = args["hasInAppActionHandler"] as? Bool == true ? inApp.actionHandler() : nil
 
         let push = args["push"] as? Bool == true
             ? KiroraPushOptions(pushAppId: (args["pushAppId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
@@ -328,7 +250,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             linkSchemes: args["linkSchemes"] as? [String] ?? [],
             allowCustomHtml: args["allowCustomHtml"] as? Bool == true,
             handleInAppAction: handleInAppAction,
-            inboxTheme: Self.inboxThemeFromWire(args["inboxTheme"])
+            inboxTheme: InAppCalls.themeFromWire(args["inboxTheme"])
         ))
 
         // Asked over the channel; the SDK waits 1.5 seconds at most, then acts as if unset.
@@ -425,36 +347,6 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private static func toWire(_ message: KiroraInboxMessage) -> [String: Any] {
-        [
-            "messageId": message.messageId,
-            "dispatchId": message.dispatchId,
-            "title": message.title,
-            "body": KiroraFlutterPlugin.orNull(message.body),
-            "iconUrl": KiroraFlutterPlugin.orNull(message.iconUrl),
-            "imageUrl": KiroraFlutterPlugin.orNull(message.imageUrl),
-            "actionUrl": KiroraFlutterPlugin.orNull(message.actionUrl),
-            "buttons": (message.buttons ?? []).map { ["title": $0.title, "url": $0.url] },
-            "sentAt": Int64(message.sentAt.timeIntervalSince1970 * 1000),
-            "read": message.read,
-            "deletable": message.deletable,
-        ]
-    }
-
-    /// Dart's `KiroraInboxTheme`. The SDK checks the values and logs any it leaves out.
-    private static func inboxThemeFromWire(_ value: Any?) -> KiroraInboxTheme? {
-        guard let theme = value as? [String: Any] else { return nil }
-        let colors = theme["colors"] as? [String: [String: String]] ?? [:]
-        return KiroraInboxTheme(
-            colors: colors.mapValues { KiroraInboxTheme.Color(light: $0["light"] ?? "", dark: $0["dark"] ?? "") },
-            fontFamily: theme["fontFamily"] as? String,
-            baseFontSize: theme["baseFontSize"] as? Int,
-            borderRadius: theme["borderRadius"] as? Int,
-            shadow: (theme["shadow"] as? String).flatMap(KiroraInboxTheme.Shadow.init(rawValue:)),
-            mode: (theme["mode"] as? String).flatMap(KiroraInboxTheme.Mode.init(rawValue:)) ?? .system
-        )
-    }
-
     /// Dart sends properties as a JSON string, or none. Nil when it can't be read.
     private static func propertiesFromJson(_ value: Any?) -> [String: Any]? {
         guard let json = value as? String else { return [:] }
@@ -462,7 +354,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     }
 
     /// Dart's null.
-    private static func orNull(_ value: Any?) -> Any { value ?? NSNull() }
+    static func orNull(_ value: Any?) -> Any { value ?? NSNull() }
 
     /// Never what a message, link or event said.
     private func logError(_ message: String) {

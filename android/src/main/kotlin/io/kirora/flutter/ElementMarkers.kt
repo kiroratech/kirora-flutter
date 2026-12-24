@@ -28,7 +28,10 @@ internal class ElementMarkers(messenger: BinaryMessenger, private val engine: Fl
         set(value) {
             field = value
             markers.values.forEach { it.view?.remove(); it.view = null }
-            value?.window?.decorView?.post { markers.values.forEach(::place) }
+            value?.window?.decorView?.post {
+                // The Flutter view isn't there yet: Dart sends the elements again until it is.
+                if (markers.values.map(::place).contains(false)) channel.invokeMethod("sendAgain", null)
+            }
         }
 
     private class Marker(val id: String, val visible: Boolean, val x: Double, val y: Double, val width: Double, val height: Double) {
@@ -46,8 +49,7 @@ internal class ElementMarkers(messenger: BinaryMessenger, private val engine: Fl
                 )
                 marker.view = markers[key]?.view
                 markers[key] = marker
-                place(marker)
-                result.success(null)
+                result.success(place(marker))
             }
             "remove" -> {
                 markers.remove(call.argument<Int>("key"))?.view?.remove()
@@ -61,12 +63,17 @@ internal class ElementMarkers(messenger: BinaryMessenger, private val engine: Fl
         }
     }
 
-    private fun place(marker: Marker) {
-        val view = marker.view ?: View((activity ?: return)).also {
-            val parent = flutterView() ?: return
+    /** False when there is no Flutter view to put the marker in: Dart sends the element again. */
+    private fun place(marker: Marker): Boolean {
+        val parent = flutterView() ?: return false
+        val view = marker.view ?: View(parent.context).also {
             it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            parent.addView(it, FrameLayout.LayoutParams(0, 0))
             marker.view = it
+        }
+        // The app may show this engine in another Flutter view by now.
+        if (view.parent !== parent) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            parent.addView(view, FrameLayout.LayoutParams(0, 0))
         }
         if (KiroraElements.getElementId(view) != marker.id) KiroraElements.setElementId(view, marker.id)
         if (marker.visible) {
@@ -79,6 +86,7 @@ internal class ElementMarkers(messenger: BinaryMessenger, private val engine: Fl
             }
         }
         view.visibility = if (marker.visible) View.VISIBLE else View.INVISIBLE
+        return true
     }
 
     private fun flutterView(): FlutterView? {

@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'elements.dart';
+import 'kirora.dart';
+import 'options.dart';
 
 /// Where an inline in-app message goes in your screen. Kirora draws the message set for
 /// [placementId] here; with none, it takes no space. Its height follows the message, so give it a
@@ -28,6 +30,9 @@ class _KiroraPlacementState extends State<KiroraPlacement> {
   MethodChannel? _channel;
   double _height = 0;
   bool _isDrawn = true;
+
+  /// How often in a row the native view couldn't be told that.
+  int _drawnFailures = 0;
 
   @override
   void initState() {
@@ -53,7 +58,19 @@ class _KiroraPlacementState extends State<KiroraPlacement> {
     });
   }
 
-  void _tellDrawn() => _channel?.invokeMethod<void>('drawn', _isDrawn).catchError((Object _) {});
+  Future<void> _tellDrawn() async {
+    final channel = _channel;
+    final isDrawn = _isDrawn;
+    try {
+      await channel?.invokeMethod<void>('drawn', isDrawn);
+      _drawnFailures = 0;
+    } on MissingPluginException {
+      // No native view: a test, or one that is gone.
+    } catch (_) {
+      // The view is still as it was: the next frame tells it again, a few times at most.
+      if (channel == _channel && isDrawn == _isDrawn && ++_drawnFailures <= 5) _isDrawn = !isDrawn;
+    }
+  }
 
   void _onViewCreated(int viewId) {
     _channel?.setMethodCallHandler(null);
@@ -85,7 +102,10 @@ class _KiroraPlacementState extends State<KiroraPlacement> {
   Widget build(BuildContext context) {
     if (!KiroraPlacement._validId.hasMatch(widget.placementId)) {
       assert(() {
-        debugPrint('[Kirora] "${widget.placementId}" is not a placement ID: use 1 to 64 letters, digits, _ or -');
+        // Said when Kirora isn't set up yet too: it is the app's mistake either way.
+        if (Kirora.active?.options.logLevel != LogLevel.none) {
+          debugPrint('[Kirora] "${widget.placementId}" is not a placement ID: use 1 to 64 letters, digits, _ or -');
+        }
         return true;
       }());
       return const SizedBox.shrink();
