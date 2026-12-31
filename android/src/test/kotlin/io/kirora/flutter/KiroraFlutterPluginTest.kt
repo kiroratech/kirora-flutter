@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.kirora.androidsdk.model.KiroraColorScheme
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
@@ -11,6 +12,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -117,7 +119,10 @@ class KiroraFlutterPluginTest {
     @Test
     fun fireAndForgetCallsWithNoClientStillAnswerNull() {
         val plugin = attach()
-        for (method in listOf("track", "trackScreenView", "setTrackingConsent", "setNotificationEvents", "onNewPushToken")) {
+        for (method in listOf(
+            "track", "trackScreenView", "trackWithStoredProperties", "trackScreenViewWithStoredProperties",
+            "setTrackingConsent", "setNotificationEvents", "onNewPushToken",
+        )) {
             verify(call(plugin, method, mapOf("name" to "x", "properties" to "{}", "granted" to true, "token" to "t"))).success(null)
         }
     }
@@ -132,10 +137,44 @@ class KiroraFlutterPluginTest {
     }
 
     @Test
+    fun anInboxModeIsOnlySetWhenTheAppSetsIt() {
+        val inApp = InAppCalls(KiroraFlutterPlugin())
+        assertNull(inApp.themeFromWire(mapOf("mode" to null))!!.mode)
+        assertEquals(KiroraColorScheme.SYSTEM, inApp.themeFromWire(mapOf("mode" to "system"))!!.mode)
+        assertEquals(KiroraColorScheme.DARK, inApp.colorSchemeFromWire("dark"))
+    }
+
+    @Test
+    fun colorSchemeAndLanguageCanChangeLater() {
+        val plugin = attach()
+        call(plugin, "configure", options() + mapOf("colorScheme" to "light", "language" to "fr"))
+        verify(call(plugin, "setColorScheme", mapOf("colorScheme" to "dark"))).success(null)
+        verify(call(plugin, "setLanguage", mapOf("language" to "pt-BR"))).success(null)
+        verify(call(plugin, "setLanguage", mapOf("language" to null))).success(null)
+    }
+
+    @Test
     fun getStateAfterConfigureAnswersTheSdksSnapshot() {
         val state = stateOf(configured())
         assertEquals(true, state["isInitialized"])
         assertEquals(0, state["queuedEventCount"])
+    }
+
+    @Test
+    fun onlyWhatBeforeSendLeftIsStored() {
+        val plugin = configured()
+        val recorded = mapOf("name" to "Signed Up", "properties" to """{"email":"a@b.c"}""")
+        call(plugin, "trackWithStoredProperties", recorded + ("storedProperties" to null)) // dropped
+        call(plugin, "trackScreenViewWithStoredProperties", mapOf("name" to "Home", "storedProperties" to null))
+        call(plugin, "trackWithStoredProperties", recorded + ("storedProperties" to "{}"))
+        call(plugin, "trackScreenViewWithStoredProperties", mapOf("name" to "Home", "storedProperties" to """{"name":"hidden"}"""))
+        eventually { assertEquals(2, stateOf(plugin)["queuedEventCount"]) }
+        Thread.sleep(300) // and no more arrive late
+        assertEquals(2, stateOf(plugin)["queuedEventCount"])
+        // Stored events wait for the next client, so for the next test: a refusal forgets them.
+        call(plugin, "setTrackingConsent", mapOf("granted" to false))
+        eventually { assertEquals(0, stateOf(plugin)["queuedEventCount"]) }
+        call(plugin, "setTrackingConsent", mapOf("granted" to true))
     }
 
     @Test

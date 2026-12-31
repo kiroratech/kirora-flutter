@@ -79,6 +79,7 @@ class Root extends StatefulWidget {
 class _RootState extends State<Root> {
   Kirora? kirora;
   StreamSubscription<NotificationData>? _clicks;
+  StreamSubscription<KiroraInAppEvent>? _inAppEvents;
 
   /// The user token the app holds; `fetchUserToken` hands the SDK whatever is here.
   final tokenController = TextEditingController(text: _defaultToken);
@@ -99,9 +100,12 @@ class _RootState extends State<Root> {
         final t = tokenController.text.trim();
         return t.isEmpty ? null : t;
       },
+      handleInAppAction: (action) => _record('App action: ${action.action} ${action.value ?? ''}'),
     ));
     _clicks?.cancel();
     _clicks = k.onNotificationClicked.listen((data) => _record('Notification clicked: ${jsonEncode(data)}'));
+    _inAppEvents?.cancel();
+    _inAppEvents = k.onInAppEvent.listen((event) => _record('In-app message ${event.type.name}: ${event.messageId}'));
     _record('Started SDK $sdkVersion against ${c.apiUrl.trim()}');
     setState(() => kirora = k);
   }
@@ -109,6 +113,7 @@ class _RootState extends State<Root> {
   @override
   void dispose() {
     _clicks?.cancel();
+    _inAppEvents?.cancel();
     tokenController.dispose();
     super.dispose();
   }
@@ -138,20 +143,20 @@ class SetupPage extends StatefulWidget {
 }
 
 class _SetupPageState extends State<SetupPage> {
-  late final key = TextEditingController(text: widget.initial.clientKey);
-  late final api = TextEditingController(text: widget.initial.apiUrl);
+  late final clientKeyController = TextEditingController(text: widget.initial.clientKey);
+  late final apiUrlController = TextEditingController(text: widget.initial.apiUrl);
   late bool consent = widget.initial.requireTrackingConsent;
   late bool sessions = widget.initial.trackSessions;
   late bool lifecycle = widget.initial.trackAppLifecycle;
 
   @override
   void dispose() {
-    key.dispose();
-    api.dispose();
+    clientKeyController.dispose();
+    apiUrlController.dispose();
     super.dispose();
   }
 
-  bool get _valid => key.text.trim().isNotEmpty && api.text.trim().startsWith('https://');
+  bool get _valid => clientKeyController.text.trim().isNotEmpty && apiUrlController.text.trim().startsWith('https://');
 
   @override
   Widget build(BuildContext context) {
@@ -164,13 +169,13 @@ class _SetupPageState extends State<SetupPage> {
               style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 16),
           TextField(
-            controller: key,
+            controller: clientKeyController,
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(labelText: 'Client key (kirora_pk_…)', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 12),
           TextField(
-            controller: api,
+            controller: apiUrlController,
             keyboardType: TextInputType.url,
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
@@ -200,8 +205,8 @@ class _SetupPageState extends State<SetupPage> {
           FilledButton(
             onPressed: _valid
                 ? () => widget.onStart(Config(
-                      clientKey: key.text,
-                      apiUrl: api.text,
+                      clientKey: clientKeyController.text,
+                      apiUrl: apiUrlController.text,
                       requireTrackingConsent: consent,
                       trackSessions: sessions,
                       trackAppLifecycle: lifecycle,
@@ -275,11 +280,12 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Kirora example'),
           actions: [
+            const KiroraInboxButton(),
             IconButton(
               tooltip: 'Change key / URL',
               icon: const Icon(Icons.settings),
@@ -287,9 +293,11 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
           bottom: const TabBar(
+            isScrollable: true,
             tabs: [
               Tab(text: 'Identity'),
               Tab(text: 'Track'),
+              Tab(text: 'Messages'),
               Tab(text: 'Consent'),
               Tab(text: 'Log'),
             ],
@@ -303,6 +311,7 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   IdentityTab(kirora: kirora, tokenController: widget.tokenController, run: _run),
                   TrackTab(kirora: kirora, run: _run, say: _say, refresh: _refresh),
+                  MessagesTab(kirora: kirora, run: _run, say: _say),
                   ConsentTab(kirora: kirora, state: state, run: _run, say: _say, refresh: _refresh),
                   const LogTab(),
                 ],
@@ -519,6 +528,96 @@ class _TrackTabState extends State<TrackTab> {
           'Events wait on the device and go at 20 queued, every 30 s, and when the app goes to the '
           'background. Nothing is sent until a user is identified.',
           style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- In-app messages
+
+class MessagesTab extends StatefulWidget {
+  const MessagesTab({super.key, required this.kirora, required this.run, required this.say});
+
+  final Kirora kirora;
+  final RunFn run;
+  final void Function(String) say;
+
+  @override
+  State<MessagesTab> createState() => _MessagesTabState();
+}
+
+class _MessagesTabState extends State<MessagesTab> {
+  final campaign = TextEditingController();
+
+  @override
+  void dispose() {
+    campaign.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kirora = widget.kirora;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('An inline message for the placement example_top shows here:'),
+        const KiroraPlacement(placementId: 'example_top'),
+        const Divider(height: 32),
+        KiroraElement(
+          elementId: 'example_button',
+          child: FilledButton(onPressed: kirora.openInbox, child: const Text('Open inbox')),
+        ),
+        const SizedBox(height: 8),
+        Text('A tooltip can point at this button: its element ID is example_button.',
+            style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 12),
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => Scaffold(appBar: AppBar(title: const Text('Messages')), body: const KiroraInbox()),
+          )),
+          child: const Text('Show the inbox in a screen'),
+        ),
+        const Divider(height: 32),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () {
+                  kirora.pauseInApp();
+                  widget.say('In-app messages paused');
+                },
+                child: const Text('Pause'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () {
+                  kirora.resumeInApp();
+                  widget.say('In-app messages resumed');
+                },
+                child: const Text('Resume'),
+              ),
+            ),
+          ],
+        ),
+        const Divider(height: 32),
+        TextField(
+          controller: campaign,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(labelText: 'On-demand campaign ID', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton(
+          onPressed: campaign.text.trim().isEmpty
+              ? null
+              : () => widget.run('showMessage', () async {
+                    await kirora.showMessage(campaign.text.trim());
+                    return null;
+                  }),
+          child: const Text('Show message'),
         ),
       ],
     );

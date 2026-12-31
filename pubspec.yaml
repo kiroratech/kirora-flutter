@@ -1,6 +1,6 @@
 name: kirora_flutter
-description: "Kirora client SDK for Flutter: events, visits, consent and push."
-version: 0.1.0
+description: "Kirora client SDK for Flutter: events, visits, consent, push and in-app messages."
+version: 0.2.0
 homepage: https://www.kirora.io
 repository: https://github.com/kiroratech/kirora-flutter
 issue_tracker: https://github.com/kiroratech/kirora-flutter/issues

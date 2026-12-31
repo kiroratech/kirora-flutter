@@ -1,6 +1,10 @@
-// JSON values as the SDK copies them at capture.
+// JSON values as the SDK copies them at capture, and values read from the native side.
 
 import 'dart:collection';
+
+String? stringOrNull(Object? value) => value is String ? value : null;
+
+int? intOrNull(Object? value) => value is num ? value.toInt() : null;
 
 String toIso(DateTime time) => time.toUtc().toIso8601String();
 
@@ -22,10 +26,19 @@ class UnrepresentableValue implements Exception {
 /// throws, throws [UnrepresentableValue] and nothing else.
 Object? jsonSnapshot(Object? value) => _snapshot(value, 0, LinkedHashSet<Object>.identity());
 
+/// [jsonSnapshot] of an event's properties or context.
+Map<String, Object?> jsonMapSnapshot(Map<String, Object?> value) => jsonSnapshot(value) as Map<String, Object?>;
+
+/// Half an emoji, left when an app cuts a string. iOS refuses a whole JSON text that holds one.
+final _unpairedSurrogate = RegExp(r'[\uD800-\uDFFF]', unicode: true);
+
+String _wellFormed(String text) => text.replaceAll(_unpairedSurrogate, '\uFFFD');
+
 /// [path] holds the maps, lists and objects being copied above this value: one met again is a cycle.
 /// The same value reached twice by different paths is copied twice, as the encoder would.
 Object? _snapshot(Object? value, int depth, Set<Object> path) {
-  if (value == null || value is String || value is bool) return value;
+  if (value == null || value is bool) return value;
+  if (value is String) return _wellFormed(value);
   if (value is num) {
     if (!value.isFinite) throw UnrepresentableValue('number');
     return value;
@@ -39,7 +52,7 @@ Object? _snapshot(Object? value, int depth, Set<Object> path) {
       for (final e in value.entries) {
         final key = e.key;
         if (key is! String) throw UnrepresentableValue('key');
-        copy[key] = _snapshot(e.value, depth + 1, path);
+        copy[_wellFormed(key)] = _snapshot(e.value, depth + 1, path);
       }
       return copy;
     }

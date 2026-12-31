@@ -72,6 +72,14 @@ void main() {
       'hasForegroundHandler': false,
       'hasDeepLinkHandler': false,
       'hasAuthenticationFailedHandler': false,
+      'inAppEnabled': true,
+      'inAppStartPaused': false,
+      'linkSchemes': <String>[],
+      'allowCustomHtml': false,
+      'hasInAppActionHandler': false,
+      'colorScheme': 'system',
+      'language': null,
+      'inboxTheme': null,
       'generation': isA<int>(),
       'sdkVersion': sdkVersion,
     });
@@ -363,7 +371,135 @@ void main() {
       setup.complete({'trackingConsent': false}); // a refusal remembered on the device
       await pumpEventQueue();
       expect(hooked, isEmpty);
-      expect(calls.where((c) => c.method.startsWith('track')), isEmpty);
+      // Still handed over for in-app matching, with nothing to store.
+      expect(calls.skip(1).map((c) => [c.method, c.arguments]), [
+        ['trackWithStoredProperties', {'name': 'Before Setup', 'properties': '{}', 'storedProperties': null}],
+        ['trackScreenViewWithStoredProperties', {'name': 'Home', 'storedProperties': null}],
+      ]);
+    });
+
+    test('a refusal made while an event waits for setup keeps it from the hook, even if granted again', () async {
+      final setup = Completer<Object?>();
+      answer = (c) => c.method == 'configure' ? setup.future : null;
+      final k = make2();
+      k.track('Before Refusal');
+      k.setTrackingConsent(false);
+      k.setTrackingConsent(true);
+      setup.complete({'trackingConsent': true});
+      await pumpEventQueue();
+      expect(hooked, isEmpty);
+      expect(calls[1].arguments, {'name': 'Before Refusal', 'properties': '{}', 'storedProperties': null});
+    });
+
+    test('an event is not stored when its hook refuses tracking, even if it allows it again', () async {
+      answer = (c) => c.method == 'configure' ? {'trackingConsent': true} : null;
+      late Kirora k;
+      k = Kirora(
+        KiroraOptions(
+          clientKey: 'kirora_pk_n',
+          logLevel: LogLevel.none,
+          beforeSend: (e) {
+            k.setTrackingConsent(false);
+            k.setTrackingConsent(true);
+            return e;
+          },
+        ),
+        channel: channel,
+      );
+      await pumpEventQueue();
+      k.track('Event');
+      await pumpEventQueue();
+      expect(calls.map((c) => c.method), ['configure', 'trackWithStoredProperties', 'setTrackingConsent', 'setTrackingConsent']);
+      expect(calls[1].arguments, {'name': 'Event', 'properties': '{}', 'storedProperties': null});
+    });
+
+    for (final when in ['before', 'after']) {
+      test('calls made inside the hook follow its event, tracked $when setup answers', () async {
+        final setup = Completer<Object?>();
+        answer = (c) => c.method == 'configure' ? setup.future : null;
+        late Kirora k;
+        k = Kirora(
+          KiroraOptions(
+            clientKey: 'kirora_pk_n',
+            logLevel: LogLevel.none,
+            beforeSend: (e) {
+              hooked.add(e.name);
+              k.logout();
+              k.identify('next');
+              return e;
+            },
+          ),
+          channel: channel,
+        );
+        if (when == 'after') {
+          setup.complete({'trackingConsent': true});
+          await pumpEventQueue();
+        } else {
+          k.setTrackingConsent(true);
+        }
+        k.track('Event');
+        k.flush();
+        if (when == 'before') setup.complete({'trackingConsent': true});
+        await pumpEventQueue();
+        expect(hooked, ['Event']);
+        expect(calls.map((c) => c.method).where((m) => m != 'configure' && m != 'setTrackingConsent'),
+            ['trackWithStoredProperties', 'logout', 'identify', 'flush']);
+      });
+    }
+
+    for (final (answerName, hookAnswer, stored) in [
+      ('keeps the event', (BeforeSendEvent e) => e, '{}'),
+      ('drops it', (BeforeSendEvent e) => null, null),
+      ('throws', (BeforeSendEvent e) => throw StateError('no'), null),
+    ]) {
+      for (final isWaiting in [true, false]) {
+        test('an event goes to its own client when the hook replaces it and $answerName, waiting: $isWaiting', () async {
+          final setup = Completer<Object?>();
+          answer = (c) => c.method == 'configure' ? setup.future : null;
+          late Kirora old;
+          old = Kirora(
+            KiroraOptions(
+              clientKey: 'kirora_pk_n',
+              logLevel: LogLevel.none,
+              beforeSend: (e) {
+                old.logout();
+                old.destroy();
+                make().identify('next');
+                return hookAnswer(e);
+              },
+            ),
+            channel: channel,
+          );
+          if (!isWaiting) {
+            setup.complete({'trackingConsent': true});
+            await pumpEventQueue();
+          }
+          old.track('Old');
+          if (isWaiting) setup.complete({'trackingConsent': true});
+          await pumpEventQueue();
+          expect(calls.map((c) => c.method),
+              ['configure', 'trackWithStoredProperties', 'logout', 'destroy', 'configure', 'identify']);
+          expect(calls[1].arguments, {'name': 'Old', 'properties': '{}', 'storedProperties': stored});
+        });
+      }
+    }
+
+    test('after a refusal the native SDK failed to take, nothing is stored, with or without a hook', () async {
+      answer = (c) => switch (c.method) {
+            'configure' => {'trackingConsent': true},
+            'setTrackingConsent' => throw PlatformException(code: 'ERROR'),
+            _ => null,
+          };
+      for (final k in [make2, make]) {
+        calls.clear();
+        final kirora = k();
+        await pumpEventQueue();
+        kirora.setTrackingConsent(false);
+        kirora.track('Refused');
+        await pumpEventQueue();
+        expect(calls.last.arguments, {'name': 'Refused', 'properties': '{}', 'storedProperties': null});
+      }
+      expect(hooked, isEmpty);
     });
 
     test('with consent required and none given, nothing reaches the hook', () async {
@@ -377,20 +513,38 @@ void main() {
       k.track('Withdrawn');
       await pumpEventQueue();
       expect(hooked, ['Granted']);
-      expect(calls.where((c) => c.method == 'track').map((c) => (c.arguments as Map)['name']), ['Granted']);
+      expect(
+        calls.where((c) => c.method == 'trackWithStoredProperties').map((c) => (c.arguments as Map)['storedProperties']),
+        [null, '{}', null],
+      );
     });
 
-    test('a fresh choice applies at once, before setup has answered', () async {
+    test('a choice made before setup has answered counts, not the remembered one', () async {
       final setup = Completer<Object?>();
       answer = (c) => c.method == 'configure' ? setup.future : null;
       final k = make2(require: true);
       k.setTrackingConsent(true);
       k.track('Granted');
-      expect(hooked, ['Granted']);
       setup.complete({'trackingConsent': false});
       await pumpEventQueue();
-      expect(calls.map((c) => c.method), ['configure', 'setTrackingConsent', 'track']);
+      expect(hooked, ['Granted']);
+      expect(calls.map((c) => c.method), ['configure', 'setTrackingConsent', 'trackWithStoredProperties']);
     });
+  });
+
+  test('without beforeSend, events reach the native SDK for in-app matching even when tracking is refused', () async {
+    answer = (c) => c.method == 'configure' ? {'trackingConsent': false} : null;
+    final k = make();
+    k.track('Before Setup');
+    await pumpEventQueue();
+    k.track('Refused', {'plan': 'pro'});
+    k.trackScreenView('Home');
+    await pumpEventQueue();
+    expect(calls.skip(1).map((c) => [c.method, c.arguments]), [
+      ['trackWithStoredProperties', {'name': 'Before Setup', 'properties': '{}', 'storedProperties': null}],
+      ['trackWithStoredProperties', {'name': 'Refused', 'properties': '{"plan":"pro"}', 'storedProperties': null}],
+      ['trackScreenViewWithStoredProperties', {'name': 'Home', 'storedProperties': null}],
+    ]);
   });
 
   test('a setup the native SDK refused is the error identify() throws', () async {
@@ -495,7 +649,7 @@ void main() {
           KiroraOptions(clientKey: 'kirora_pk_n', logLevel: LogLevel.none, beforeSend: hook),
           channel: channel,
         );
-    List<MethodCall> sent() => calls.where((c) => c.method == 'track' || c.method == 'trackScreenView').toList();
+    List<MethodCall> sent() => calls.where((c) => c.method.startsWith('track')).toList();
 
     test('redacts, drops, and keeps the original name', () async {
       final k = withHook((e) => e.name == 'Drop Me'
@@ -505,11 +659,50 @@ void main() {
       k.track('Drop Me');
       await pumpEventQueue();
       expect(sent().map((c) => c.arguments), [
-        {'name': 'Signed Up', 'properties': '{"plan":"pro"}'},
+        {'name': 'Signed Up', 'properties': '{"email":"a@b.c","plan":"pro"}', 'storedProperties': '{"plan":"pro"}'},
+        {'name': 'Drop Me', 'properties': '{}', 'storedProperties': null},
       ]);
     });
 
-    test('a throw, an answer JSON cannot hold, or tracking from inside the hook drops the event', () async {
+    test('the event for in-app matching stays as recorded when the hook changes the map it is given', () async {
+      final k = withHook((e) {
+        e.properties.remove('email');
+        return e;
+      });
+      k.track('Signed Up', {'email': 'a@b.c'});
+      await pumpEventQueue();
+      expect(sent().single.arguments, {'name': 'Signed Up', 'properties': '{"email":"a@b.c"}', 'storedProperties': '{}'});
+    });
+
+    test('half an emoji is replaced, in keys, values and what beforeSend adds, and a whole one stays', () async {
+      final half = 'Hi 😀'.substring(0, 4);
+      final k = withHook((e) => e.name == 'Hook'
+          ? BeforeSendEvent(name: e.name, properties: {...e.properties, 'added': half}, context: e.context)
+          : e);
+      k.track('Plain', {
+        half: half,
+        'whole': 'Hi 😀',
+        'nested': {
+          half: [half, '😀'.substring(1)],
+        },
+      });
+      k.track('Hook');
+      k.trackScreenView(half);
+      await pumpEventQueue();
+      final json = [for (final c in sent().take(2)) (c.arguments as Map)['storedProperties'] as String];
+      expect(json.join(), isNot(matches(RegExp(r'\\u[dD][89a-fA-F]'))));
+      expect(jsonDecode(json.first), {
+        'Hi \uFFFD': 'Hi \uFFFD',
+        'whole': 'Hi 😀',
+        'nested': {
+          'Hi \uFFFD': ['Hi \uFFFD', '\uFFFD'],
+        },
+      });
+      expect(jsonDecode(json.last), {'added': 'Hi \uFFFD'});
+      expect((sent().last.arguments as Map)['name'], 'Hi \uFFFD');
+    });
+
+    test('a throw or an answer JSON cannot hold stores nothing, and tracking from inside the hook is dropped', () async {
       late Kirora k;
       k = withHook((e) {
         if (e.name == 'Throws') throw StateError('no');
@@ -522,10 +715,15 @@ void main() {
       k.track('Reenters');
       k.track('Fine');
       await pumpEventQueue();
-      expect(sent().map((c) => (c.arguments as Map)['name']), ['Reenters', 'Fine']);
+      expect(sent().map((c) => c.arguments), [
+        {'name': 'Throws', 'properties': '{}', 'storedProperties': null},
+        {'name': 'NaN', 'properties': '{}', 'storedProperties': null},
+        {'name': 'Reenters', 'properties': '{}', 'storedProperties': '{}'},
+        {'name': 'Fine', 'properties': '{}', 'storedProperties': '{}'},
+      ]);
     });
 
-    test('a screen view goes as the native one unless redacted', () async {
+    test('a screen view keeps the screen the app named, whatever beforeSend stores', () async {
       final k = withHook((e) => (e.properties['name'] == 'Secret')
           ? BeforeSendEvent(name: e.name, properties: {'name': 'redacted'}, context: e.context)
           : e);
@@ -533,8 +731,8 @@ void main() {
       k.trackScreenView('Secret');
       await pumpEventQueue();
       expect(sent().map((c) => [c.method, c.arguments]), [
-        ['trackScreenView', {'name': 'Home'}],
-        ['track', {'name': 'Screen Viewed', 'properties': '{"name":"redacted"}'}],
+        ['trackScreenViewWithStoredProperties', {'name': 'Home', 'storedProperties': '{"name":"Home"}'}],
+        ['trackScreenViewWithStoredProperties', {'name': 'Secret', 'storedProperties': '{"name":"redacted"}'}],
       ]);
     });
   });
@@ -566,6 +764,11 @@ void main() {
 
     expect(await ask('https://mine.example/x'), isTrue);
     expect(got, Uri.parse('https://mine.example/x'));
+    // The user's answer, as the native SDK encoded it.
+    const answered = 'https://mine.example/buy?plan=Pro%20%2B%2010%25%20%26%20more#plans';
+    expect(await ask(answered), isTrue);
+    expect(got.toString(), answered);
+    expect(got!.queryParameters, {'plan': 'Pro + 10% & more'});
     expect(await ask('https://other.example/'), isFalse);
     // Too late: the native SDK stopped waiting and opened it, so the app's router is never called.
     got = null;
