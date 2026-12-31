@@ -139,6 +139,16 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
         case "trackScreenView":
             kirora.trackScreenView(args["name"] as? String ?? "")
             result(nil)
+        // In-app messages match `properties`; only `storedProperties` is stored, nothing when nil.
+        case "trackWithStoredProperties":
+            kirora.track(
+                args["name"] as? String ?? "", properties: Self.propertiesFromJson(args["properties"]) ?? [:],
+                storedProperties: Self.storedProperties(args)
+            )
+            result(nil)
+        case "trackScreenViewWithStoredProperties":
+            kirora.trackScreenView(args["name"] as? String ?? "", storedProperties: Self.storedProperties(args))
+            result(nil)
         case "setTrackingConsent":
             kirora.setTrackingConsent(args["granted"] as? Bool == true)
             result(nil)
@@ -251,6 +261,7 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
             allowCustomHtml: args["allowCustomHtml"] as? Bool == true,
             handleInAppAction: handleInAppAction,
             colorScheme: InAppCalls.colorSchemeFromWire(args["colorScheme"]) ?? .system,
+            language: args["language"] as? String,
             inboxTheme: InAppCalls.themeFromWire(args["inboxTheme"])
         ))
 
@@ -352,6 +363,11 @@ public final class KiroraFlutterPlugin: NSObject, FlutterPlugin {
     private static func propertiesFromJson(_ value: Any?) -> [String: Any]? {
         guard let json = value as? String else { return [:] }
         return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+    }
+
+    /// What `beforeSend` left to store: nil, for nothing, when Dart sent none or it can't be read.
+    private static func storedProperties(_ args: [String: Any]) -> [String: Any]? {
+        args["storedProperties"] is String ? propertiesFromJson(args["storedProperties"]) : nil
     }
 
     /// Dart's null.

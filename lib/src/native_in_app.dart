@@ -104,6 +104,8 @@ class NativeInApp {
   void setColorScheme(KiroraColorScheme scheme) =>
       _calls.sendAndForget('setColorScheme', {'colorScheme': scheme.name});
 
+  void setLanguage(String? language) => _calls.sendAndForget('setLanguage', {'language': language});
+
   void setInboxTheme(KiroraInboxTheme? theme) =>
       _calls.sendAndForget('setInboxTheme', {'theme': inboxThemeToWire(theme)});
 

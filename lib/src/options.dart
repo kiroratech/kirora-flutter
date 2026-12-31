@@ -116,6 +116,7 @@ class KiroraOptions {
     this.allowCustomHtml = false,
     this.handleInAppAction,
     this.colorScheme = KiroraColorScheme.system,
+    this.language,
     this.inboxTheme,
   });
 
@@ -146,7 +147,8 @@ class KiroraOptions {
 
   /// Redacts or drops each event the app tracks (`track`, `trackScreenView`) before it is stored.
   /// The native SDK's automatic events (`Session Started`, the `Application …` events) carry no
-  /// app-supplied values and do not pass through it.
+  /// app-supplied values and do not pass through it. In-app messages that wait for an event or a
+  /// screen still go by what the app tracked, on the device only.
   final BeforeSend? beforeSend;
 
   /// Called when the user's token fails outside a method call, where nothing else would tell the
@@ -178,6 +180,11 @@ class KiroraOptions {
   /// Whether in-app messages and the inbox are light or dark. Change it later with
   /// `setColorScheme`.
   final KiroraColorScheme colorScheme;
+
+  /// The language your app is showing, as a language tag such as `fr` or `pt-BR`, for the inbox's
+  /// own words. Set it if your app is translated in Dart: without it, the inbox follows only the
+  /// languages the iOS and Android apps declare. Change it later with `setLanguage`.
+  final String? language;
 
   /// The look of Kirora's inbox, over the workspace's theme. Change it later with `setInboxTheme`.
   final KiroraInboxTheme? inboxTheme;

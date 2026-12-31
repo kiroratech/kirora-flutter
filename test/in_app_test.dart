@@ -88,6 +88,7 @@ void main() {
         allowCustomHtml: true,
         handleInAppAction: (_) {},
         colorScheme: KiroraColorScheme.dark,
+        language: 'pt-BR',
         inboxTheme: const KiroraInboxTheme(
           colors: {'accent': KiroraInboxColor('#112233')}, borderRadius: 8, shadow: KiroraInboxShadow.small),
       ),
@@ -105,6 +106,7 @@ void main() {
       'mode': null, // not set: the inbox follows colorScheme
     });
     expect(calls.first.arguments, containsPair('colorScheme', 'dark'));
+    expect(calls.first.arguments, containsPair('language', 'pt-BR'));
   });
 
   test('light and dark can change later, and an inbox mode of system is sent as set', () async {
@@ -116,6 +118,17 @@ void main() {
     expect(calls.singleWhere((c) => c.method == 'setColorScheme').arguments, {'colorScheme': 'light'});
     final sent = calls.singleWhere((c) => c.method == 'setInboxTheme').arguments as Map;
     expect(sent['theme'], containsPair('mode', 'system'));
+  });
+
+  test('the language can change later, and null is sent to go back to the declared languages', () async {
+    final k = Kirora(const KiroraOptions(clientKey: 'k', logLevel: LogLevel.none), channel: sdk)
+      ..setLanguage('fr')
+      ..setLanguage(null);
+    await k.flush();
+    expect([for (final c in calls) if (c.method == 'setLanguage') c.arguments], [
+      {'language': 'fr'},
+      {'language': null},
+    ]);
   });
 
   test('inbox changes and a sign-out are sent in the order they are called', () async {

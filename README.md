@@ -236,6 +236,10 @@ changed, and an exception or an invalid result drops the event. It can't see the
 and session context the native SDK adds, or the native SDK's own events. Keep it to
 redaction.
 
+In-app messages can wait for an event or a screen. They check the event as your app tracked
+it, even if `beforeSend` changes or drops it, or tracking is refused. This check happens on
+the device: the original event is never stored or sent.
+
 ## Consent and device settings
 
 | API | Controls |
@@ -422,6 +426,8 @@ kirora.resumeInApp();
 
 Messages and the inbox follow the device's light or dark setting. If your app is always light or
 always dark, set `colorScheme: KiroraColorScheme.light` or `KiroraColorScheme.dark` in the options.
+If your app is always light and you don't set this, the inbox button can be hard to see on a phone in
+dark mode.
 
 If your app has its own dark mode switch, call `setColorScheme` when the user changes it. A message
 already on screen changes too. The SDK doesn't save the choice, so set it each time your app starts:
@@ -493,6 +499,22 @@ different from your messages.
 
 `fontFamily` must name a font the Android or iOS app knows. A font declared only in
 `pubspec.yaml` won't work.
+
+The inbox's own words, such as "Mark all as read", are available in English, French, German,
+Spanish, Portuguese and Arabic. If your app is translated in Dart, set `language` in the options to
+the language your app is showing, such as `fr` or `pt-BR`. Call `setLanguage` when the user changes
+it:
+
+```dart
+kirora.setLanguage(Localizations.localeOf(context).toLanguageTag());
+```
+
+Use `toLanguageTag()`, not `toString()`: `pt-BR` works, but `pt_BR` is ignored.
+
+The SDK doesn't save the language, so set it each time your app starts. If you don't set it, the
+inbox uses only the languages your app declares in `CFBundleLocalizations` on iOS and
+`android:localeConfig` on Android, so it is usually in English. `setLanguage(null)` goes back to
+those languages. This setting doesn't change the messages themselves.
 
 To draw your own list, listen to `onInboxChange`. Show each message's whole title and body:
 

@@ -134,6 +134,11 @@ class Kirora {
   /// screen and an open inbox change at once. Not kept after a restart: set it each time.
   void setColorScheme(KiroraColorScheme scheme) => _backend.inApp.setColorScheme(scheme);
 
+  /// Replaces `KiroraOptions.language`: call it when the user changes language in your app. An open
+  /// inbox changes at once. Null goes back to the languages the iOS and Android apps declare. Not
+  /// kept after a restart: set it each time.
+  void setLanguage(String? language) => _backend.inApp.setLanguage(language);
+
   /// Replaces `KiroraOptions.inboxTheme`. Null goes back to the workspace's theme.
   void setInboxTheme(KiroraInboxTheme? theme) => _backend.inApp.setInboxTheme(theme);
 

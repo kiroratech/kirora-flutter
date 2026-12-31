@@ -127,6 +127,9 @@ class KiroraMock implements Kirora {
   void setColorScheme(KiroraColorScheme scheme) => _record('setColorScheme', {'colorScheme': scheme});
 
   @override
+  void setLanguage(String? language) => _record('setLanguage', {'language': language});
+
+  @override
   void setInboxTheme(KiroraInboxTheme? theme) => _record('setInboxTheme', {'theme': theme});
 
   @override
@@ -190,7 +193,7 @@ class KiroraMock implements Kirora {
     _record('trackScreenView', {'name': name});
     if (!trackingConsent) return;
     final event = _capture.trackScreenView(name);
-    if (event != null) tracked.add(TrackedEvent(EventCapture.screenViewed, event.properties ?? {'name': name}));
+    if (event != null) tracked.add(TrackedEvent(EventCapture.screenViewed, event.properties));
   }
 
   @override

@@ -4,11 +4,11 @@
   tooltips and surveys, and an inbox with an unread count, for signed-in users on Android and iOS.
   - New widgets: `KiroraPlacement`, `KiroraElement`, `KiroraInboxButton` and `KiroraInbox`.
   - New options: `inApp`, `linkSchemes`, `allowCustomHtml`, `handleInAppAction`,
-    `colorScheme` and `inboxTheme`.
+    `colorScheme`, `language` and `inboxTheme`.
   - New methods and streams: `showMessage`, `pauseInApp`, `resumeInApp`, `openInbox`, `closeInbox`,
-    `setColorScheme`, `setInboxTheme`, `getInboxMessages`, `fetchNextInboxPage`, `openInboxMessage`,
-    `markInboxMessageRead`, `markAllInboxMessagesRead`, `deleteInboxMessage`, `onInAppEvent` and
-    `onInboxChange`.
+    `setColorScheme`, `setLanguage`, `setInboxTheme`, `getInboxMessages`, `fetchNextInboxPage`,
+    `openInboxMessage`, `markInboxMessageRead`, `markAllInboxMessagesRead`, `deleteInboxMessage`,
+    `onInAppEvent` and `onInboxChange`.
   - **When you upgrade:** in-app messages are on by default and follow your workspace's setting. To
     keep them off in this app, set `inApp: KiroraInAppOptions.off`.
 - `handleDeepLink` also gets the links in in-app and inbox messages.

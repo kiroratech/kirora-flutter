@@ -37,6 +37,9 @@ final class InAppCalls {
         case "setColorScheme":
             kirora.setColorScheme(Self.colorSchemeFromWire(args["colorScheme"]) ?? .system)
             result(nil)
+        case "setLanguage":
+            kirora.setLanguage(args["language"] as? String)
+            result(nil)
         case "setInboxTheme":
             kirora.setInboxTheme(Self.themeFromWire(args["theme"]))
             result(nil)

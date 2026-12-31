@@ -1,17 +1,18 @@
 import 'options.dart';
 import 'json.dart';
 
-/// Runs the app's `beforeSend` on one event: on a detached copy, once, synchronously. A throw, an
-/// answer JSON cannot hold, or a tracking call made from inside the hook drops the event; only the
-/// kind of failure is reported, never the event.
+/// Runs the app's `beforeSend` on one event: on a detached copy, once, synchronously. A throw, or an
+/// answer JSON cannot hold, drops the event; only the kind of failure is reported, never the event.
 class BeforeSendRunner {
   BeforeSendRunner(this.hook, {required this.onDrop});
 
   final BeforeSend? hook;
 
-  /// `dropped` (the app returned null), `threw`, `unserializable` or `re-entry`.
+  /// `dropped` (the app returned null), `threw` or `unserializable`.
   final void Function(String reason) onDrop;
 
+  /// The app's hook is running now, so a tracking call comes from inside it.
+  bool get isRunning => _running;
   bool _running = false;
 
   /// The properties to send, or null when the event is dropped. [properties] is already this event's
@@ -19,10 +20,6 @@ class BeforeSendRunner {
   Map<String, Object?>? run(String name, Map<String, Object?> properties) {
     final hook = this.hook;
     if (hook == null) return properties;
-    if (_running) {
-      onDrop('re-entry');
-      return null;
-    }
     _running = true;
     try {
       final answer = hook(BeforeSendEvent(name: name, properties: properties, context: {}));

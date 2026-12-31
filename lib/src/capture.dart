@@ -4,7 +4,8 @@ import 'options.dart';
 
 /// What happens to an event the app tracks before it leaves Dart: its properties copied as JSON at
 /// the call ([copy]), then `beforeSend` ([release]) once tracking is known to be allowed. Shared by
-/// the SDK and `KiroraMock`, so app tests see what production sends. Neither step throws.
+/// the SDK and `KiroraMock`, so app tests see what production stores. Neither step throws. A tracking
+/// call made from inside `beforeSend` is dropped by [copy], or the hook could call itself without end.
 class EventCapture {
   EventCapture(BeforeSend? hook, {required void Function(String message) onError})
       : _onError = onError,
@@ -17,8 +18,9 @@ class EventCapture {
 
   bool get hasHook => _runner.hook != null;
 
-  /// `track()`'s copy, taken at the call: null when a property cannot be sent as JSON.
+  /// `track()`'s copy, taken at the call: null when the event is dropped.
   PendingEvent? copy(String name, Map<String, Object?>? properties) {
+    if (_isInsideHook()) return null;
     try {
       final props = jsonMapSnapshot(properties ?? const {});
       return PendingEvent._(name, props, hadProperties: properties != null, isScreenView: false);
@@ -30,20 +32,23 @@ class EventCapture {
     return null;
   }
 
-  /// `trackScreenView()`'s event, as `Screen Viewed`.
-  PendingEvent copyScreenView(String name) =>
-      PendingEvent._(screenViewed, jsonMapSnapshot({'name': name}), hadProperties: true, isScreenView: true);
+  /// `trackScreenView()`'s event, as `Screen Viewed`: null when it is dropped.
+  PendingEvent? copyScreenView(String name) => _isInsideHook()
+      ? null
+      : PendingEvent._(screenViewed, jsonMapSnapshot({'name': name}), hadProperties: true, isScreenView: true);
 
-  /// Runs `beforeSend` on [event]: null when it is dropped. For an event the app tracked,
-  /// [CapturedEvent.properties] is null when the app gave none and the hook added none; for a screen
-  /// view, null when it goes unchanged (the native SDK's own screen view).
+  bool _isInsideHook() {
+    if (_runner.isRunning) _onError('Event dropped: it was tracked from inside beforeSend.');
+    return _runner.isRunning;
+  }
+
+  /// Runs `beforeSend` on [event]: null when it is dropped. [CapturedEvent.properties] is null when
+  /// the app gave none and the hook added none.
   CapturedEvent? release(PendingEvent event) {
-    if (event.isScreenView && !hasHook) return const CapturedEvent(null);
     try {
       // The copy is this event's own, so the hook gets it without a second copy.
       final p = _runner.run(event.name, event.properties);
       if (p == null) return null;
-      if (event.isScreenView) return CapturedEvent(p.length == 1 && p['name'] == event.properties['name'] ? null : p);
       return CapturedEvent(!event.hadProperties && p.isEmpty ? null : p);
     } catch (e) {
       _onError('Event dropped: ${e.runtimeType}.');
@@ -57,7 +62,10 @@ class EventCapture {
     return pending == null ? null : release(pending);
   }
 
-  CapturedEvent? trackScreenView(String name) => release(copyScreenView(name));
+  CapturedEvent? trackScreenView(String name) {
+    final pending = copyScreenView(name);
+    return pending == null ? null : release(pending);
+  }
 
   static const screenViewed = 'Screen Viewed';
 }

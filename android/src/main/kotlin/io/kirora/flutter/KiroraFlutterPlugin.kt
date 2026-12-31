@@ -156,13 +156,21 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             }
             "logout" -> answerOrFail(result) { it.logout() }
             "track" -> fireAndForget(result) { kirora ->
-                val properties = try {
-                    call.argument<String>("properties")?.let { JSONObject(it).toMap() }
-                } catch (e: Exception) {
-                    logError("An event's properties could not be read (${e.javaClass.simpleName}): tracked without them")
-                    null
-                }
-                kirora.track(call.argument<String>("name") ?: "", properties)
+                kirora.track(call.argument<String>("name") ?: "", propertiesFromJson(call.argument("properties")))
+            }
+            // In-app messages match `properties`; only `storedProperties` is stored, nothing when null.
+            "trackWithStoredProperties" -> fireAndForget(result) {
+                it.track(
+                    call.argument<String>("name") ?: "",
+                    propertiesFromJson(call.argument("properties")).orEmpty(),
+                    storedProperties = propertiesFromJson(call.argument("storedProperties")),
+                )
+            }
+            "trackScreenViewWithStoredProperties" -> fireAndForget(result) {
+                it.trackScreenView(
+                    call.argument<String>("name") ?: "",
+                    storedProperties = propertiesFromJson(call.argument("storedProperties")),
+                )
             }
             "trackScreenView" -> fireAndForget(result) { it.trackScreenView(call.argument<String>("name") ?: "") }
             "setTrackingConsent" -> fireAndForget(result) { it.setTrackingConsent(call.argument<Boolean>("granted") == true) }
@@ -304,7 +312,8 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     handleInAppAction = if (call.argument<Boolean>("hasInAppActionHandler") == true) inApp::sendAction else null,
                     linkSchemes = call.argument<List<String>>("linkSchemes").orEmpty().toSet(),
                     inboxTheme = inApp.themeFromWire(call.argument<Any>("inboxTheme")),
-                    colorScheme = inApp.colorSchemeFromWire(call.argument<Any>("colorScheme")) ?: KiroraColorScheme.SYSTEM
+                    colorScheme = inApp.colorSchemeFromWire(call.argument<Any>("colorScheme")) ?: KiroraColorScheme.SYSTEM,
+                    language = call.argument<String>("language")
                 )
             )
             // Whether tracking is allowed now, so Dart's beforeSend never sees an event it isn't.
@@ -469,6 +478,14 @@ class KiroraFlutterPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     /** Never what a message, link or event said. */
     private fun logError(message: String) {
         if (logLevel != LogLevel.NONE) Log.e("KiroraSDK", message)
+    }
+
+    /** Dart sends properties as a JSON string, or none. Null, too, when it can't be read. */
+    private fun propertiesFromJson(json: String?): Map<String, Any?>? = try {
+        json?.let { JSONObject(it).toMap() }
+    } catch (e: Exception) {
+        logError("An event's properties could not be read (${e.javaClass.simpleName})")
+        null
     }
 
     private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { unwrap(get(it)) }

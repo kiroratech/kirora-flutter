@@ -113,7 +113,7 @@ class NativeBackend implements NativeCalls {
       }
       return null;
     });
-    final configured = _channel.invokeMethod<Object?>('configure', {
+    final configured = _invoke<Object?>('configure', {
       'clientKey': options.clientKey.trim(),
       'apiUrl': options.apiUrl,
       'push': push != null,
@@ -136,6 +136,7 @@ class NativeBackend implements NativeCalls {
       'allowCustomHtml': options.allowCustomHtml,
       'hasInAppActionHandler': options.handleInAppAction != null,
       'colorScheme': options.colorScheme.name,
+      'language': options.language,
       'inboxTheme': inboxThemeToWire(options.inboxTheme),
       'generation': _generation,
       'sdkVersion': sdkVersion,
@@ -205,6 +206,9 @@ class NativeBackend implements NativeCalls {
   bool? _storedConsent;
   final bool _consentByDefault;
 
+  /// How many times tracking was refused: an event waiting for setup is not stored if this has gone up.
+  int _refusalCount = 0;
+
   /// The latest tracking choice not yet sent, waiting for setup: handed to the native SDK at once
   /// if this instance stops first, so a refusal is never lost to a replacement.
   bool? _unsentConsent;
@@ -258,7 +262,9 @@ class NativeBackend implements NativeCalls {
   /// only when sent, and nothing is sent when it builds null.
   Future<T?> _send<T>(String method, [Object? arguments, bool surfaceSetupError = false]) async {
     if (_stopped) throw const _NotSent();
-    if (_callsAhead > 0) {
+    // A call made inside a hook follows the event it is handling, ahead of others still waiting.
+    final isMadeInHook = _heldCalls != null && _hasConfigured;
+    if (_callsAhead > 0 && !isMadeInHook) {
       _callsAhead++;
       try {
         await _configured;
@@ -272,10 +278,44 @@ class NativeBackend implements NativeCalls {
     final setupError = _setupError;
     if (surfaceSetupError && setupError != null) throw setupError;
     if (arguments is _DeferredCall) {
-      final call = arguments.build() ?? (throw const _NotSent());
-      return _channel.invokeMethod<T>(call.method, call.arguments);
+      return _buildAndInvoke<T>(arguments);
     }
-    return _channel.invokeMethod<T>(method, arguments);
+    return _invoke<T>(method, arguments);
+  }
+
+  /// Channel calls made while a call is being built, which may run `beforeSend`: by this instance, or
+  /// by one the hook creates. They wait until the event it is handling has been sent, so that event
+  /// goes to the client and the user it was tracked for. Null when none is being built.
+  static List<void Function()>? _heldCalls;
+
+  Future<T?> _invoke<T>(String method, [Object? arguments]) {
+    final heldCalls = _heldCalls;
+    if (heldCalls == null) return _channel.invokeMethod<T>(method, arguments);
+    final answer = Completer<T?>();
+    heldCalls.add(() => answer.complete(_channel.invokeMethod<T>(method, arguments)));
+    return answer.future;
+  }
+
+  /// Builds [deferred] and sends it, also when its hook stopped this instance, then the calls the
+  /// hook made.
+  Future<T?> _buildAndInvoke<T>(_DeferredCall deferred) {
+    if (_heldCalls != null) {
+      // Made inside a hook, such as a tracking choice: its place is among the held calls.
+      final call = deferred.build();
+      return call == null ? Future.error(const _NotSent()) : _invoke<T>(call.method, call.arguments);
+    }
+    final heldCalls = _heldCalls = [];
+    final MethodCall? call;
+    try {
+      call = deferred.build();
+    } finally {
+      _heldCalls = null;
+    }
+    final answer = call == null ? Future<T?>.error(const _NotSent()) : _invoke<T>(call.method, call.arguments);
+    for (final send in heldCalls) {
+      send();
+    }
+    return answer;
   }
 
   @override
@@ -332,7 +372,7 @@ class NativeBackend implements NativeCalls {
 
   /// Sent whatever this instance is waiting for, and also once it's replaced. Never fails.
   void _sendNow(String method, [Object? arguments]) {
-    _channel.invokeMethod<void>(method, arguments).catchError((Object e) {
+    _invoke<void>(method, arguments).catchError((Object e) {
       if (e is! MissingPluginException) logDebug('$method failed: ${_kindOf(e)}');
     });
   }
@@ -348,35 +388,50 @@ class NativeBackend implements NativeCalls {
   }
 
   void trackScreenView(String name) {
-    if (_canTrack) _forward(_capture.copyScreenView(name));
+    if (!_canTrack) return;
+    final event = _capture.copyScreenView(name);
+    if (event != null) _forward(event);
   }
 
-  /// False when nothing may be tracked now: stopped, no native SDK, or tracking refused.
-  bool get _canTrack => !_stopped && _isAvailable && _setupError == null && _trackingConsent != false;
+  bool get _canTrack => !_stopped && _isAvailable && _setupError == null;
 
-  /// Runs beforeSend before the event crosses to the native SDK and is stored: at once when tracking
-  /// is allowed, or, while setup hasn't said whether it is, once it has (still sent in call order).
+  /// Hands the event to the native SDK, even when tracking is refused: nothing is then stored, but an
+  /// in-app message may wait for that event or screen. beforeSend runs here first, once setup has
+  /// answered, and only if tracking was allowed at the call and hasn't been refused since.
   void _forward(PendingEvent event) {
-    if (_trackingConsent == true) {
-      final call = _releasedCall(event);
-      if (call != null) sendAndForget(call.method, call.arguments);
-    } else {
-      _sendAfterSetup('track', () => _storedConsent == true ? _releasedCall(event) : null);
-    }
+    final consentAtCall = _trackingConsent;
+    final refusalsBefore = _refusalCount;
+    _sendAfterSetup('track', () {
+      if (_setupError != null) return null;
+      bool isAllowed() => (consentAtCall ?? _storedConsent == true) && _refusalCount == refusalsBefore;
+      // The native SDK matches and stores it as it is.
+      if (isAllowed() && !_capture.hasHook) return _plainCall(event);
+      return _callWithStoredProperties(event, isAllowed);
+    });
   }
 
-  MethodCall? _releasedCall(PendingEvent event) {
-    final kept = _capture.release(event);
-    if (kept == null) return null;
-    final p = kept.properties;
-    // An unchanged screen view is the native SDK's own.
-    if (event.isScreenView && p == null) return MethodCall('trackScreenView', {'name': event.properties['name']});
-    return MethodCall('track', {'name': event.name, 'properties': p == null ? null : jsonEncode(p)});
+  static MethodCall _plainCall(PendingEvent event) => event.isScreenView
+      ? MethodCall('trackScreenView', {'name': event.properties['name']})
+      : MethodCall('track', {'name': event.name, 'properties': event.hadProperties ? jsonEncode(event.properties) : null});
+
+  /// In-app messages go by the event as the app recorded it, whatever beforeSend answers; only
+  /// `storedProperties` is stored and sent to Kirora, or nothing when it is null.
+  MethodCall _callWithStoredProperties(PendingEvent event, bool Function() isAllowed) {
+    // Encoded before the hook, which may change the map itself.
+    final (screen, recordedPropertiesJson) = (event.properties['name'], jsonEncode(event.properties));
+    final redactedEvent = isAllowed() ? _capture.release(event) : null;
+    // Asked again: the hook itself may have refused tracking.
+    final storedPropertiesJson = redactedEvent != null && isAllowed() ? jsonEncode(redactedEvent.properties ?? const {}) : null;
+    return event.isScreenView
+        ? MethodCall('trackScreenViewWithStoredProperties', {'name': screen, 'storedProperties': storedPropertiesJson})
+        : MethodCall('trackWithStoredProperties',
+            {'name': event.name, 'properties': recordedPropertiesJson, 'storedProperties': storedPropertiesJson});
   }
 
   void setTrackingConsent(bool granted) {
     if (_stopped) return;
     _latestConsent = granted;
+    if (!granted) _refusalCount++;
     if (!_isAvailable) return;
     _unsentConsent = granted;
     _unsentConsentCount++;

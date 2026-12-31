@@ -60,6 +60,7 @@ internal class InAppCalls(private val plugin: KiroraFlutterPlugin) {
             "setColorScheme" -> plugin.fireAndForget(result) {
                 it.setColorScheme(colorSchemeFromWire(call.argument<Any>("colorScheme")) ?: KiroraColorScheme.SYSTEM)
             }
+            "setLanguage" -> plugin.fireAndForget(result) { it.setLanguage(call.argument<String>("language")) }
             "setInboxTheme" -> plugin.fireAndForget(result) { it.setInboxTheme(themeFromWire(call.argument<Any>("theme"))) }
             "getInboxMessages" -> plugin.withKirora(result) { result.success(it.getInboxMessages().map(::toWire)) }
             "fetchNextInboxPage" -> plugin.answerOrFail(result) { it.fetchNextInboxPage() }
